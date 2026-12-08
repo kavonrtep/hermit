@@ -11,7 +11,7 @@ From: condaforge/mambaforge:latest
     # This section only provides minimal fallback defaults for direct container use
     # (e.g., singularity exec bioinfo-agent.sif samtools --version).
     export PATH=/envs/npm_global/bin:/envs/local/bin:/opt/node/bin:/opt/envs/biotools/bin:/opt/envs/pydata/bin:/envs/pip/bin:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin
-    export SCREENDIR=/envs/screens
+    export SCREENDIR=/state/screens
 
 %post
     # =========================================================================
@@ -113,9 +113,9 @@ From: condaforge/mambaforge:latest
     # =========================================================================
 
     # =========================================================================
-    # Create mount points and screen directory
+    # Create mount points (/envs: software store, /state: screen sockets)
     # =========================================================================
-    mkdir -p /envs
+    mkdir -p /envs /state
 
 %runscript
     echo "=================================================="

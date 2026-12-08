@@ -42,8 +42,22 @@ PROJECT_DIR="${PROJECT_DIR:-}"
 
 # INTERNAL PATHS (self-contained — travel with the project):
 WORKSPACE_DIR="${WORKSPACE_DIR:-${SCRIPT_DIR}/workspace}"
-ENVS_DIR="${ENVS_DIR:-${SCRIPT_DIR}/envs}"
 CONFIG_DIR="${CONFIG_DIR:-${SCRIPT_DIR}/config}"
+
+# STORE_DIR: installed software, mounted at /envs. Instances that point at the
+#   same store share software; a store of its own isolates an instance.
+#   ENVS_DIR is the old name and is still accepted.
+# STATE_DIR: per-instance runtime state (home, screen sockets, env file).
+#   Never shared. Defaults to a sibling of the store.
+#   See docs/design/shared-envs.md.
+if [[ -n "${STORE_DIR:-}" && -n "${ENVS_DIR:-}" ]] && \
+   [[ "$(realpath -m -s "$STORE_DIR")" != "$(realpath -m -s "$ENVS_DIR")" ]]; then
+    echo "Error: STORE_DIR ($STORE_DIR) and ENVS_DIR ($ENVS_DIR) differ." >&2
+    echo "  ENVS_DIR is the old name for STORE_DIR; set only STORE_DIR." >&2
+    exit 1
+fi
+STORE_DIR="$(realpath -m -s "${STORE_DIR:-${ENVS_DIR:-${SCRIPT_DIR}/envs}}")"
+STATE_DIR="$(realpath -m -s "${STATE_DIR:-${STORE_DIR}-state/${INSTANCE_NAME}}")"
 
 # Credential directories (inside CONFIG_DIR by default)
 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-${CONFIG_DIR}/claude}"
@@ -86,8 +100,9 @@ AGENT COMMANDS (instance must be running):
   shell             Attach plain bash shell
 
 SETUP COMMANDS (no instance needed):
-  --setup           First-time setup: install available agent CLIs
+  --setup           First-time setup: install agent CLIs into the store
   --auth AGENT      Authenticate an agent (opens browser)
+  --migrate         Convert an old-layout ENVS_DIR to store + state
 
 OPTIONS:
   --task "..."      Run autonomous task (non-interactive)
@@ -110,9 +125,16 @@ ENVIRONMENT VARIABLES (data paths — set in .env):
 
 ENVIRONMENT VARIABLES (internal — default to project subdirectories):
   WORKSPACE_DIR       Scratch/temp storage                    [./workspace]
-  ENVS_DIR            Persistent software                     [./envs]
+  STORE_DIR           Installed software, shareable (/envs)   [./envs]
+  STATE_DIR           Per-instance state  [${STORE_DIR}-state/${INSTANCE_NAME}]
   CONFIG_DIR          Agent credentials                       [./config]
   INSTANCE_NAME       Container instance name                 [hermit]
+
+SHARED SOFTWARE:
+  Instances with the same STORE_DIR share conda envs, pip packages and agent
+  CLIs. Give an instance its own STORE_DIR to isolate it.
+    INSTANCE_NAME=qc       STORE_DIR=/mnt/data/hermit-store ./run_agent.sh start
+    INSTANCE_NAME=variants STORE_DIR=/mnt/data/hermit-store ./run_agent.sh start
 
 PATH MAPPING:
   All directories are mounted at their ORIGINAL host paths inside the
@@ -171,6 +193,8 @@ while [[ $# -gt 0 ]]; do
             MODE="setup"; shift ;;
         --auth)
             MODE="auth"; AGENT="$2"; shift 2 ;;
+        --migrate)
+            MODE="migrate"; shift ;;
         --task)
             MODE="autonomous"; TASK_PROMPT="$2"; shift 2 ;;
         --task-id)
@@ -241,22 +265,65 @@ check_data_paths() {
     done
 }
 
+STORE_LAYOUT=2
+
+store_is_legacy() {
+    # Old layout: per-instance state lived inside ENVS_DIR, with no marker.
+    [[ ! -f "${STORE_DIR}/STORE" ]] && {
+        [[ -d "${STORE_DIR}/home" ]] || [[ -d "${STORE_DIR}/screens" ]] ||
+        [[ -f "${STORE_DIR}/hermit.env" ]]
+    }
+}
+
+check_store_layout() {
+    if store_is_legacy; then
+        echo "Error: store ${STORE_DIR} uses the old layout." >&2
+        echo "  Run: ./run_agent.sh --migrate" >&2
+        exit 1
+    fi
+}
+
 ensure_dirs() {
-    mkdir -p "$WORKSPACE_DIR" "$ENVS_DIR" "$CONFIG_DIR"
+    check_store_layout
+    mkdir -p "$WORKSPACE_DIR" "$STORE_DIR" "$STATE_DIR" "$CONFIG_DIR"
     mkdir -p "${WORKSPACE_DIR}/.claude" "${WORKSPACE_DIR}/.codex"
-    mkdir -p "${ENVS_DIR}/conda/envs" "${ENVS_DIR}/conda/pkgs" "${ENVS_DIR}/pip"
-    mkdir -p "${ENVS_DIR}/local/bin" "${ENVS_DIR}/local/lib" "${ENVS_DIR}/local/include"
-    mkdir -p "${ENVS_DIR}/npm_global"
-    mkdir -p "${ENVS_DIR}/screens" && chmod 700 "${ENVS_DIR}/screens"
-    mkdir -p "${ENVS_DIR}/home"
+    mkdir -p "${STORE_DIR}/conda/envs" "${STORE_DIR}/conda/pkgs" "${STORE_DIR}/pip"
+    mkdir -p "${STORE_DIR}/local/bin" "${STORE_DIR}/local/lib" "${STORE_DIR}/local/include"
+    mkdir -p "${STORE_DIR}/npm_global" "${STORE_DIR}/.instances"
+    [[ -f "${STORE_DIR}/STORE" ]] || write_store_marker
+    mkdir -p "${STATE_DIR}/screens" && chmod 700 "${STATE_DIR}/screens"
+    mkdir -p "${STATE_DIR}/home"
     mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_CONFIG_DIR" "$OPENAI_CONFIG_DIR"
     mkdir -p "$COPILOT_CONFIG_DIR" "$ANTIGRAVITY_CONFIG_DIR"
     [[ -n "$OUTPUT_DIR" ]] && mkdir -p "$OUTPUT_DIR"
 }
 
+write_store_marker() {
+    {
+        echo "layout=${STORE_LAYOUT}"
+        echo "created=$(date -u +%Y-%m-%dT%H:%M:%S)"
+    } > "${STORE_DIR}/STORE"
+}
+
+running_instances() {
+    singularity instance list 2>/dev/null | awk 'NR > 1 {print $1}'
+}
+
+store_users() {
+    # Running instances registered on this store. The registry is written at
+    # start; entries of stopped instances are ignored, not removed.
+    local name
+    for entry in "${STORE_DIR}/.instances/"*; do
+        [[ -f "$entry" ]] || continue
+        name=$(basename "$entry")
+        running_instances | grep -qxF "$name" && echo "$name"
+    done
+    return 0
+}
+
 build_binds() {
     local task_output="${1:-}"
-    local fake_home="${ENVS_DIR}/home"
+    local fake_home="${STATE_DIR}/home"
     local binds=""
 
     # Data mounts — same path inside and outside container
@@ -282,8 +349,9 @@ build_binds() {
     [[ -n "$binds" ]] && binds+=","
     binds+="${WORKSPACE_DIR}:${WORKSPACE_DIR}:rw"
 
-    # Persistent software
-    binds+=",${ENVS_DIR}:/envs:rw"
+    # Persistent software (possibly shared) and per-instance screen sockets
+    binds+=",${STORE_DIR}:/envs:rw"
+    binds+=",${STATE_DIR}/screens:/state/screens:rw"
 
     # Reference genomes — same path, read-only
     if [[ "$MOUNT_REFS" == true ]] && [[ -n "${REFS_DIR:-}" ]] && [[ -d "$REFS_DIR" ]]; then
@@ -323,10 +391,13 @@ build_binds() {
 write_env_file() {
     # Write runtime environment as a simple KEY=VAL file.
     # Used with singularity --env-file for reliable env injection.
-    local env_file="${ENVS_DIR}/hermit.env"
+    # Lives in STATE_DIR, which is not mounted: it may hold API keys.
+    local env_file="${STATE_DIR}/hermit.env"
 
     # Write line by line to avoid heredoc expansion issues with set -euo pipefail
     : > "$env_file"
+    chmod 600 "$env_file"
+    echo "HERMIT_INSTANCE=${INSTANCE_NAME}"              >> "$env_file"
     echo "AGENT_CPUS=${AGENT_CPUS:-8}"                  >> "$env_file"
     echo "AGENT_MEMORY=${AGENT_MEMORY:-64}"              >> "$env_file"
     echo "DATA_INPUT_DIRS=${INPUT_DIRS:-}"               >> "$env_file"
@@ -334,11 +405,9 @@ write_env_file() {
     echo "DATA_REFS_DIR=${REFS_DIR:-}"                    >> "$env_file"
     echo "CONDA_ENVS_PATH=/envs/conda/envs"              >> "$env_file"
     echo "CONDA_PKGS_DIRS=/envs/conda/pkgs"              >> "$env_file"
-    echo "PIP_TARGET=/envs/pip"                           >> "$env_file"
-    echo "PYTHONPATH=/envs/pip"                           >> "$env_file"
     echo "LD_LIBRARY_PATH=/envs/local/lib"                >> "$env_file"
     echo "NPM_CONFIG_PREFIX=/envs/npm_global"             >> "$env_file"
-    echo "SCREENDIR=/envs/screens"                         >> "$env_file"
+    echo "SCREENDIR=/state/screens"                        >> "$env_file"
     echo "PATH=/opt/hermit/bin:/envs/npm_global/bin:/envs/local/bin:/opt/node/bin:/opt/envs/biotools/bin:/opt/envs/pydata/bin:/envs/pip/bin:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin" >> "$env_file"
     echo "TERM=${TERM:-xterm-256color}"                   >> "$env_file"
     echo "LANG=C.UTF-8"                                   >> "$env_file"
@@ -369,7 +438,8 @@ write_env_file() {
 }
 
 instance_running() {
-    singularity instance list 2>/dev/null | grep -q "$INSTANCE_NAME"
+    # Exact match: 'hermit' must not match 'hermit-asm'
+    running_instances | grep -qxF "$INSTANCE_NAME"
 }
 
 run_in_instance() {
@@ -400,15 +470,19 @@ do_start() {
     echo "Writing environment file..."
     write_env_file
 
-    echo "Environment file written to ${ENVS_DIR}/hermit.env"
+    echo "Environment file written to ${STATE_DIR}/hermit.env"
 
-    local fake_home="${ENVS_DIR}/home"
+    local fake_home="${STATE_DIR}/home"
 
     echo "=== Starting instance: $INSTANCE_NAME ==="
     echo "Input:      $INPUT_DIRS (READ-ONLY, same paths inside)"
     echo "Output:     $OUTPUT_DIR (same path inside)"
     echo "Workspace:  $(readlink -f "$WORKSPACE_DIR")"
-    echo "Software:   $(readlink -f "$ENVS_DIR") → /envs"
+    echo "Software:   ${STORE_DIR} → /envs"
+    echo "State:      ${STATE_DIR}"
+    local others
+    others=$(store_users | grep -vxF "$INSTANCE_NAME" | paste -sd' ' -) || true
+    [[ -n "$others" ]] && echo "            store shared with running: $others"
     echo "Config:     $(readlink -f "$CONFIG_DIR")"
     [[ "$MOUNT_REFS" == true ]] && [[ -n "${REFS_DIR:-}" ]] && [[ -d "$REFS_DIR" ]] && \
         echo "References: $REFS_DIR (READ-ONLY, same path inside)"
@@ -419,7 +493,7 @@ do_start() {
         echo "Guards:     OFF — install guards lifted (--dev); installs are unrestricted"
     echo ""
 
-    local env_file="${ENVS_DIR}/hermit.env"
+    local env_file="${STATE_DIR}/hermit.env"
     local cmd=(singularity instance start
         --cleanenv
         --env-file "$env_file"
@@ -465,6 +539,13 @@ do_start() {
         exit 1
     fi
 
+    # Register on the store so 'status' and '--migrate' can find store users
+    {
+        echo "state=${STATE_DIR}"
+        echo "image=$(realpath "$SIF_IMAGE")"
+        echo "started=$(date -u +%Y-%m-%dT%H:%M:%S)"
+    } > "${STORE_DIR}/.instances/${INSTANCE_NAME}"
+
     echo "Instance '$INSTANCE_NAME' started successfully."
     echo ""
     echo "Next steps:"
@@ -490,9 +571,19 @@ do_status() {
     echo "=== Singularity instances ==="
     singularity instance list 2>/dev/null || echo "  (none)"
     echo ""
+    echo "=== Store ==="
+    echo "Store:  ${STORE_DIR}"
+    echo "State:  ${STATE_DIR}"
+    if store_is_legacy; then
+        echo "Layout: old (run ./run_agent.sh --migrate)"
+    else
+        echo "Running instances on this store: $(store_users | paste -sd' ' -)"
+    fi
+    echo ""
     if instance_running; then
         echo "=== Screen sessions inside $INSTANCE_NAME ==="
-        singularity exec "instance://${INSTANCE_NAME}" screen -ls 2>/dev/null || echo "  (none)"
+        singularity exec --env-file "${STATE_DIR}/hermit.env" \
+            "instance://${INSTANCE_NAME}" screen -ls 2>/dev/null || echo "  (none)"
     fi
 }
 
@@ -501,14 +592,14 @@ do_setup() {
     ensure_dirs
     detect_resources
 
-    local fake_home="${ENVS_DIR}/home"
+    local fake_home="${STATE_DIR}/home"
     # Bind fake_home at its own path so HOME resolves inside the container.
     # Without this, --home sets HOME to a nonexistent path and npm fails
     # trying to mkdir '/home/petr' while creating its cache.
-    local binds="${ENVS_DIR}:/envs:rw,${fake_home}:${fake_home}:rw"
+    local binds="${STORE_DIR}:/envs:rw,${fake_home}:${fake_home}:rw"
     write_env_file
 
-    local env_file="${ENVS_DIR}/hermit.env"
+    local env_file="${STATE_DIR}/hermit.env"
     singularity exec \
         --cleanenv \
         --env-file "$env_file" \
@@ -534,9 +625,10 @@ do_setup() {
 
         echo ""
         echo "--- Installing Antigravity CLI ---"
+        # agy is a single binary; install it into the store, not into $HOME,
+        # so every instance on the store finds it on PATH.
         curl -fsSL https://antigravity.google/cli/install.sh \
-            | bash -s -- --skip-aliases --skip-path
-        ln -sf "$HOME/.local/bin/agy" /envs/local/bin/agy
+            | bash -s -- --dir /envs/local/bin
         echo "Antigravity CLI: $(agy --version 2>/dev/null || echo installed)"
 
         echo ""
@@ -565,15 +657,15 @@ do_auth() {
     ensure_dirs
     detect_resources
 
-    local binds="${ENVS_DIR}:/envs:rw"
-    local fake_home="${ENVS_DIR}/home"
+    local binds="${STORE_DIR}:/envs:rw"
+    local fake_home="${STATE_DIR}/home"
     binds+=",${CLAUDE_CONFIG_DIR}:${fake_home}/.claude:rw"
     binds+=",${CODEX_CONFIG_DIR}:${fake_home}/.codex:rw"
     binds+=",${OPENAI_CONFIG_DIR}:${fake_home}/.config/openai:rw"
     binds+=",${COPILOT_CONFIG_DIR}:${fake_home}/.copilot:rw"
     binds+=",${ANTIGRAVITY_CONFIG_DIR}:${fake_home}/.gemini:rw"
     write_env_file
-    local env_file="${ENVS_DIR}/hermit.env"
+    local env_file="${STATE_DIR}/hermit.env"
 
     case $AGENT in
         claude)
@@ -607,7 +699,65 @@ do_auth() {
     esac
 }
 
+do_migrate() {
+    # Convert an old-layout ENVS_DIR: move per-instance state (home, screens)
+    # out of the store into STATE_DIR. See docs/design/shared-envs.md.
+    if ! store_is_legacy; then
+        echo "Store ${STORE_DIR} already uses the current layout. Nothing to do."
+        return 0
+    fi
+
+    # Old stores have no instance registry. Any running instance started from
+    # this checkout's image, or under this name, may have the store mounted.
+    local image busy
+    image=$(realpath "$SIF_IMAGE")
+    busy=$(singularity instance list 2>/dev/null | \
+        awk -v img="$image" -v name="$INSTANCE_NAME" \
+            'NR > 1 && ($1 == name || $NF == img) {print $1}' | paste -sd' ' -)
+    if [[ -n "$busy" ]]; then
+        echo "Error: stop these instances before migrating: $busy" >&2
+        exit 1
+    fi
+
+    local d
+    for d in home screens; do
+        if [[ -d "${STORE_DIR}/${d}" && -e "${STATE_DIR}/${d}" ]]; then
+            echo "Error: both ${STORE_DIR}/${d} and ${STATE_DIR}/${d} exist." >&2
+            echo "  Resolve by hand, then rerun --migrate." >&2
+            exit 1
+        fi
+    done
+
+    echo "Migrating ${STORE_DIR}"
+    echo "  state → ${STATE_DIR}"
+    mkdir -p "$STATE_DIR"
+    for d in home screens; do
+        if [[ -d "${STORE_DIR}/${d}" ]]; then
+            mv "${STORE_DIR}/${d}" "${STATE_DIR}/${d}"
+            echo "  moved ${d}/"
+        fi
+    done
+    if [[ -f "${STORE_DIR}/hermit.env" ]]; then
+        rm -f "${STORE_DIR}/hermit.env"
+        echo "  removed hermit.env (regenerated at start)"
+    fi
+
+    # Old setup installed agy under $HOME/.local/bin and symlinked it from the
+    # store; move the binary into the store so other instances can run it.
+    local agy_old="${STATE_DIR}/home/.local/bin/agy"
+    if [[ -f "$agy_old" && ! -L "$agy_old" ]]; then
+        rm -f "${STORE_DIR}/local/bin/agy"
+        mv "$agy_old" "${STORE_DIR}/local/bin/agy"
+        echo "  moved agy into ${STORE_DIR}/local/bin"
+    fi
+
+    mkdir -p "${STORE_DIR}/.instances"
+    write_store_marker
+    echo "Done. Start with: ./run_agent.sh start"
+}
+
 do_interactive() {
+    check_store_layout
     if ! instance_running; then
         echo "Instance '$INSTANCE_NAME' is not running. Starting it first..."
         do_start
@@ -617,7 +767,7 @@ do_interactive() {
     # Ensure env file is up to date for exec calls
     detect_resources
     write_env_file
-    local env_file="${ENVS_DIR}/hermit.env"
+    local env_file="${STATE_DIR}/hermit.env"
 
     [[ "${ALLOW_INSTALL:-false}" == true ]] && \
         echo "Dev mode: install guards are OFF (HERMIT_ALLOW_INSTALL=1)."
@@ -674,6 +824,7 @@ do_interactive() {
 do_autonomous() {
     [[ -z "$AGENT" ]] && { echo "Error: specify agent (claude or codex)"; exit 1; }
     [[ -z "$TASK_PROMPT" ]] && { echo "Error: --task requires a prompt"; exit 1; }
+    check_store_layout
 
     if ! instance_running; then
         echo "Instance '$INSTANCE_NAME' is not running. Starting it first..."
@@ -683,7 +834,7 @@ do_autonomous() {
 
     detect_resources
     write_env_file
-    local env_file="${ENVS_DIR}/hermit.env"
+    local env_file="${STATE_DIR}/hermit.env"
 
     # Create task-specific output directory
     [[ -z "$TASK_ID" ]] && TASK_ID="task_$(date +%Y%m%d_%H%M%S)_${AGENT}"
@@ -769,6 +920,8 @@ SOFTWARE:
 
   Do NOT use bare conda/pip/mamba install — use htool instead.
   Exception: mamba create -p /envs/conda/envs/NAME for multi-package envs.
+  /envs may be shared with other instances: never recreate or modify an
+  existing env; create one under a new name instead.
 
 RULES:
   1. NEVER write to input or reference directories (kernel-enforced read-only)
@@ -788,6 +941,7 @@ case $MODE in
     status)      do_status ;;
     setup)       do_setup ;;
     auth)        do_auth ;;
+    migrate)     do_migrate ;;
     interactive) do_interactive ;;
     autonomous)  do_autonomous ;;
 esac

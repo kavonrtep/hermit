@@ -82,6 +82,43 @@ mamba create -y -p /envs/conda/envs/rstats -c conda-forge -c bioconda \
 conda activate /envs/conda/envs/rstats
 ```
 
+### Shared software store
+
+`/envs` may be shared with other hermit instances running at the same time.
+
+- Never recreate, update, or remove an existing env in `/envs/conda/envs/`.
+  Another instance may be using it. Create a new env under a new name
+  instead. `mamba create` onto an existing env is blocked.
+- Installs wait for a store-wide lock. A `hlock: waiting for store lock`
+  message means another instance is installing; let it finish.
+- `/envs/installed.log` records installs from all instances, tagged
+  `instance=NAME`. This instance is `$HERMIT_INSTANCE`.
+
+### Development mode (guards lifted)
+
+The restriction above applies to the default analysis mode. Check the mode
+before deciding how to install:
+
+```bash
+[[ "$HERMIT_ALLOW_INSTALL" == 1 ]] && echo "development mode"
+```
+
+When `HERMIT_ALLOW_INSTALL=1`, the container was started with `--dev` and
+`pip`, `conda`, `mamba`, and `uv` run unrestricted. In that mode:
+
+- Install into the environment that belongs to the project you are
+  developing — `uv venv`, `python -m venv`, or
+  `mamba create -p /envs/conda/envs/NAME`. Do not install into the base env.
+- Record every new dependency in the project's `pyproject.toml`,
+  `environment.yml`, or lock file in the same change. Ad-hoc installs are
+  not reproducible; the declared files are the source of truth.
+- `htool` still works and remains the shortest path for a single standalone
+  binary.
+- `PIP_TARGET` and `PYTHONPATH` are not set in this mode, so `pip install`
+  goes to the active venv (or `~/.local` if none is active).
+
+Direct installs are recorded in `/envs/installed.log` with status `DEV`.
+
 ### Baked-in tools (run `henv` for versions)
 
 **biotools:** samtools, bcftools, bedtools, htslib, bwa, minimap2, fastqc, multiqc, trimmomatic

@@ -30,17 +30,24 @@ hermit/
 ├── CLAUDE.md                Context file for Claude Code
 ├── AGENTS.md                Context file for Codex CLI
 ├── config/                  Agent credentials (auto-created)
-├── envs/                    Installed software (auto-created)
+├── envs/                    Software store, mounted at /envs (auto-created)
+├── envs-state/NAME/         Per-instance state: home, screens, env file
 └── workspace/               Scratch files (can be symlink → SSD)
 ```
 
 ## Quick Start
 
-### 1. Build the image
+### 1. Get the code and build the image
 
 ```bash
+git clone git@github.com:kavonrtep/hermit.git
+cd hermit
 sudo singularity build bioinfo-agent.sif bioinfo-agent.def
 ```
+
+The image is not in the repository. Without root, try
+`singularity build --fakeroot`, or copy a built `.sif` from a colleague on
+the same architecture.
 
 ### 2. Configure data paths
 
@@ -54,9 +61,9 @@ inside the container — paths in logs, scripts, and output match exactly.
 
 ```bash
 # .env
-INPUT_DIRS=/mnt/ceph/454_data,/mnt/ceph/shared_data   # read-only
-OUTPUT_DIR=/mnt/ceph/hermit/petr/hermit/workdir       # read-write access 
-REFS_DIR=/mnt/ceph/references  # optional read-only reference genomes
+INPUT_DIRS=/mnt/ceph/454_data,/mnt/ceph/shared_data  # read-only
+OUTPUT_DIR=/mnt/ceph/users/yourname/results  # read-write
+REFS_DIR=/mnt/ceph/references                # optional, read-only
 ```
 
 **Tip:** Symlink workspace to local SSD for fast temp I/O:
@@ -80,7 +87,7 @@ chmod +x run_agent.sh
 ./run_agent.sh --auth codex     # Codex CLI
 ```
 
-Credentials are stored in `./config/` and travel with the project.
+Credentials are stored in `./config/`. Authenticate only the agents you use.
 
 ### 5. Run
 
@@ -104,6 +111,116 @@ Credentials are stored in `./config/` and travel with the project.
 
 ---
 
+## Scenarios
+
+Two settings decide what instances share:
+
+- `STORE_DIR` — installed software (conda envs, package cache, pip packages,
+  agent CLIs), mounted at `/envs`. Instances with the same `STORE_DIR` share
+  software. Default: `./envs` in the checkout.
+- `INSTANCE_NAME` — name of the container instance. It also names the
+  per-instance state directory `${STORE_DIR}-state/${INSTANCE_NAME}`
+  (home, screen sockets, env file). Default: `hermit`.
+
+Instances on the same host must have different `INSTANCE_NAME` values.
+Data paths, credentials (`CONFIG_DIR`) and scratch (`WORKSPACE_DIR`) are set
+independently of the store.
+
+### A. One project
+
+Set nothing beyond the Quick Start. Software goes to `./envs`, state to
+`./envs-state/hermit`.
+
+### B. Several projects, fully separate
+
+Use one checkout per project. Each checkout has its own `.env`, its own
+`./envs` and its own `./config`.
+
+```
+~/hermit-wheat/   .env: INSTANCE_NAME=wheat,  INPUT_DIRS=..., OUTPUT_DIR=...
+~/hermit-pea/     .env: INSTANCE_NAME=pea,    INPUT_DIRS=..., OUTPUT_DIR=...
+```
+
+Run `--setup` and `--auth` in each checkout. Nothing is shared; a tool
+installed in one project is not visible in the other. Use this when projects
+need different tool versions or must stay reproducible independently.
+
+To avoid authenticating in every checkout, point all of them at one
+credentials directory with `CONFIG_DIR=/home/yourname/hermit-config`.
+
+### C. Several projects, shared software
+
+Use one checkout per project, as in B, and set the same `STORE_DIR` in each
+`.env`:
+
+```bash
+# ~/hermit-wheat/.env
+INSTANCE_NAME=wheat
+STORE_DIR=/mnt/data/hermit-store
+INPUT_DIRS=/mnt/ceph/wheat_raw
+OUTPUT_DIR=/mnt/ceph/users/yourname/wheat
+
+# ~/hermit-pea/.env
+INSTANCE_NAME=pea
+STORE_DIR=/mnt/data/hermit-store
+INPUT_DIRS=/mnt/ceph/pea_raw
+OUTPUT_DIR=/mnt/ceph/users/yourname/pea
+```
+
+Run `--setup` once per store, not once per checkout. A tool installed in
+one instance is available in the other without reinstalling, and each
+package is downloaded and stored once. `./run_agent.sh status` lists the
+running instances on the store.
+
+Rules in a shared store:
+
+- Installs wait for each other. An agent may print
+  `hlock: waiting for store lock` while another instance installs.
+- Existing conda envs are not recreated or replaced. `mamba create` onto an
+  existing env is refused; agents create a new env under a new name.
+- `/envs/pip` is one prefix. Projects that need conflicting versions of one
+  pip package belong in separate stores (scenario B).
+- Keep the store on one local filesystem. Conda hardlinks env files from
+  the package cache; on a filesystem without hardlinks it copies them and
+  the disk saving is lost.
+- A store is used by one Unix user. Collaborators each keep their own store.
+
+### D. Mixed
+
+Combine B and C: routine projects share `/mnt/data/hermit-store`, a project
+that must stay isolated keeps the default `./envs` in its own checkout.
+
+### Several instances from one checkout
+
+Instances can also be started from one checkout with environment variables:
+
+```bash
+INSTANCE_NAME=qc  STORE_DIR=/mnt/data/hermit-store ./run_agent.sh start
+INSTANCE_NAME=asm STORE_DIR=/mnt/data/hermit-store ./run_agent.sh start
+```
+
+`.env` is read after the calling environment and overrides it. Any variable
+set in `.env` (including `INPUT_DIRS` and `OUTPUT_DIR`) is the same for every
+instance started from that checkout. For projects with different data,
+separate checkouts (B, C) are simpler.
+
+### Upgrading an existing installation
+
+Installations created before the store layout keep state inside `./envs`.
+`start` refuses to run on them and asks for a one-time conversion. Stop all
+instances that use the store, then run:
+
+```bash
+./run_agent.sh --migrate
+```
+
+This moves `home/` and `screens/` to `./envs-state/${INSTANCE_NAME}/` and
+writes a `STORE` marker. Installed software stays in place. Do not run an
+older checkout of hermit against a converted store; it recreates the old
+layout and the new version then refuses the store again.
+
+---
+
 ## Development Mode (install bypass)
 
 By default, software installs are restricted to `htool` (bare `pip`,
@@ -119,7 +236,7 @@ writable mount in `.env`:
 
 ```bash
 # .env
-PROJECT_DIR=/home/petr/PycharmProjects/my_server   # mounted read-write, same path
+PROJECT_DIR=/home/yourname/projects/my_server   # mounted read-write, same path
 ```
 
 ### Run with guards lifted
@@ -138,7 +255,7 @@ The banner shows `Guards: OFF`. Inside, `echo $HERMIT_ALLOW_INSTALL` → `1`.
 Now `uv`, `pip install`, and `conda/mamba install` all pass through:
 
 ```bash
-cd /home/petr/PycharmProjects/my_server
+cd /home/yourname/projects/my_server
 uv venv && uv sync                 # .venv stays in the project → persists on host
 uv add fastapi 'uvicorn[standard]' sqlalchemy alembic
 mamba create -p /envs/conda/envs/pg postgresql   # persists in /envs
@@ -147,6 +264,25 @@ npm install -g @jbrowse/cli        # npm is never guarded
 
 `uv` is baked into the image (rebuild required); until then, bootstrap it
 in `--dev` with `pip install uv`.
+
+### What else changes in `--dev`
+
+- **Python environment variables are dropped.** Analysis mode sets
+  `PIP_TARGET=/envs/pip` and `PYTHONPATH=/envs/pip` so that pip installs land
+  in the persistent prefix. Both are omitted in `--dev`: `PIP_TARGET` would
+  redirect an install made inside an active venv to `/envs/pip`, and
+  `PYTHONPATH` precedes venv site-packages, so `/envs/pip` copies would shadow
+  what the venv provides. Without them, `pip install` goes to the active venv,
+  or to `~/.local` when no venv is active. Packages installed by `htool`'s pip
+  fallback are therefore not importable in a `--dev` session.
+- **Direct installs are still logged.** `conda`, `mamba`, `pip`, and `pip3`
+  record `install`/`create`/`remove`/`update` calls to `/envs/installed.log`
+  with status `DEV`, including the arguments and working directory. `uv` and
+  `npm` are unwrapped and leave no entry.
+- **The agent is told which mode it is in.** `CLAUDE.md` and `AGENTS.md`
+  instruct the agent to check `$HERMIT_ALLOW_INSTALL`, install into the
+  project's own environment, and declare each new dependency in
+  `pyproject.toml` / `environment.yml` in the same change.
 
 ### Notes
 
@@ -181,10 +317,11 @@ in `--dev` with `pip install uv`.
                │ bind mounts (same paths as host)
                │
   /mnt/ceph/454_data:ro      ← input (read-only)
-  /mnt/ceph/users/petr:rw    ← output (writable)
+  /mnt/ceph/users/yourname:rw    ← output (writable)
   /mnt/ceph/references:ro    ← references (read-only)
   ./workspace:rw              ← local SSD scratch
-  ./envs:/envs:rw             ← runtime software
+  ./envs:/envs:rw             ← runtime software (shareable store)
+  ./envs-state/NAME/screens:/state/screens:rw  ← per-instance
 ```
 
 ### Path Mapping
@@ -217,7 +354,17 @@ are directly usable on the host.
 | Runtime conda envs | `/envs/conda/envs/` | Persistent | rstats, custom envs |
 | Pip packages | `/envs/pip` | Persistent | any pip package |
 | Compiled tools | `/envs/local` | Persistent | source builds |
-| AI agents | npm global | Persistent | claude-code, codex |
+| AI agents | `/envs/npm_global`, `/envs/local/bin` | Persistent | claude-code, codex, copilot, agy |
+
+### Shared Software Store
+
+Runtime software lives in a store (`STORE_DIR`, default `./envs`), mounted
+at `/envs`. Per-instance state lives in `STATE_DIR`, by default
+`${STORE_DIR}-state/${INSTANCE_NAME}`, and is never shared. Writes to the
+store are serialised by `flock` on `/envs/.lock`. See [Scenarios](#scenarios)
+for usage.
+
+Design: `docs/design/shared-envs.md`.
 
 ---
 
@@ -242,7 +389,7 @@ Credentials stored in `./config/`. For headless servers, use API keys in `.env`.
 
 You: List all files in /mnt/ceph/454_data and categorize them
 You: Run samtools flagstat on each BAM and summarize
-You: Sample_03 has low mapping rate. Investigate and save to /mnt/ceph/users/petr/results/
+You: Sample_03 has low mapping rate. Investigate and save to /mnt/ceph/users/yourname/results/
 ```
 
 ### Autonomous tasks
@@ -251,7 +398,7 @@ You: Sample_03 has low mapping rate. Investigate and save to /mnt/ceph/users/pet
 ./run_agent.sh claude --task "
   Find all .fastq.gz in /mnt/ceph/454_data/experiment_42/.
   Run FastQC + MultiQC. Flag samples with >30% bases below Q20.
-  Save to /mnt/ceph/users/petr/results.
+  Save to /mnt/ceph/users/yourname/results.
 "
 ```
 
@@ -280,13 +427,18 @@ screen -r qc                  # Reattach
 ## Deploying to a New Server
 
 ```bash
-rsync -av hermit/ newserver:hermit/
+rsync -av --exclude config/ --exclude .env hermit/ newserver:hermit/
 ssh newserver
 cd hermit
-vim .env                      # Update data paths only
+cp env.template .env && vim .env   # data paths for this server
 ln -sfn /local/ssd/scratch ./workspace   # Optional
 ./run_agent.sh start && ./run_agent.sh claude
 ```
+
+`config/` and `.env` hold credentials and API keys; the command above
+does not copy them. Run `--auth` again on the new server. Collaborators
+should clone the repository instead (Quick Start step 1) and use their own
+credentials.
 
 Different architecture? Rebuild the image:
 ```bash

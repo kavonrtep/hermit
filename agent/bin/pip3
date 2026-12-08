@@ -1,12 +1,40 @@
 #!/usr/bin/env bash
 # Guard wrapper for pip3 — blocks bare 'pip3 install', passes everything else
 
+INSTALL_LOG="/envs/installed.log"
+
 # Find real pip3 binary (skip /opt/hermit/bin to avoid recursion)
 real=$(PATH="${PATH/\/opt\/hermit\/bin:/}" command -v pip3 2>/dev/null)
 [[ -z "$real" ]] && { echo "Error: pip3 not found on PATH" >&2; exit 127; }
 
-# htool sets this to bypass the guard
-[[ "${_HTOOL_BYPASS:-}" == "1" ]] && exec "$real" "$@"
+log_direct() {
+    # Record installs that bypass htool, so /envs/installed.log stays a
+    # complete account of what the environment became.
+    printf '%s | DEV | pip3 | direct | %s (cwd=%s, instance=%s)\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%S)" "$*" "$PWD" "${HERMIT_INSTANCE:-unknown}" \
+        >> "$INSTALL_LOG" 2>/dev/null || true
+}
+
+# Writes to the (possibly shared) store run under the store lock
+run=("$real")
+case "${1:-}" in
+    install|uninstall) run=(/opt/hermit/bin/hlock "$real") ;;
+esac
+
+# PIP_TARGET pins installs to /envs/pip; inside an active venv that silently
+# diverts the install out of the venv. The venv is the intended target here.
+[[ -n "${VIRTUAL_ENV:-}" ]] && unset PIP_TARGET
+
+# htool sets this to bypass the guard (and logs the install itself)
+[[ "${_HTOOL_BYPASS:-}" == "1" ]] && exec "${run[@]}" "$@"
+
+# --dev mode lifts the guard globally, but the install is still recorded
+if [[ "${HERMIT_ALLOW_INSTALL:-}" == "1" ]]; then
+    case "${1:-}" in
+        install|uninstall) log_direct "$@" ;;
+    esac
+    exec "${run[@]}" "$@"
+fi
 
 # Block 'pip3 install'
 if [[ "${1:-}" == "install" ]]; then
@@ -17,4 +45,4 @@ if [[ "${1:-}" == "install" ]]; then
     exit 1
 fi
 
-exec "$real" "$@"
+exec "${run[@]}" "$@"

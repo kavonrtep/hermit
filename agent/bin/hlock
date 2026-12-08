@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# hlock - run a command while holding the store install lock
+# Usage: hlock CMD [ARGS...]
+#
+# /envs may be shared by several instances. Installs that write to it
+# (mamba create, pip install, htool) are serialised on /envs/.lock.
+# Re-entrant: a command started under the lock (htool → mamba) does not
+# wait for itself.
+
+LOCK="/envs/.lock"
+HOLDER="/envs/.lock.holder"
+
+[[ $# -eq 0 ]] && { echo "Usage: hlock CMD [ARGS...]" >&2; exit 2; }
+
+# Already held by a parent process: flock on a new descriptor would deadlock
+[[ "${HERMIT_LOCK_HELD:-}" == "1" ]] && exec "$@"
+
+exec 9>>"$LOCK" || { echo "hlock: cannot open $LOCK" >&2; exit 1; }
+if ! flock -n 9; then
+    echo "hlock: waiting for store lock ($(cat "$HOLDER" 2>/dev/null || echo "holder unknown"))" >&2
+    flock 9
+fi
+printf 'instance=%s pid=%s cmd=%s\n' "${HERMIT_INSTANCE:-unknown}" "$$" "$*" > "$HOLDER" 2>/dev/null || true
+
+# Descriptor 9 stays open across exec, so the lock is held until CMD exits
+export HERMIT_LOCK_HELD=1
+exec "$@"

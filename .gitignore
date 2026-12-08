@@ -3,6 +3,7 @@
 
 # Runtime directories (auto-created, can be large)
 envs/
+envs-state/
 workspace/
 config/
 

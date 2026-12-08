@@ -18,7 +18,7 @@ log_entry() {
     local status="$1" name="$2" method="$3" detail="$4"
     local ts
     ts=$(date -u +"%Y-%m-%dT%H:%M:%S")
-    echo "${ts} | ${status} | ${name} | ${method} | ${detail}" >> "$INSTALL_LOG"
+    echo "${ts} | ${status} | ${name} | ${method} | ${detail} (instance=${HERMIT_INSTANCE:-unknown})" >> "$INSTALL_LOG"
 }
 
 search_tool() {
@@ -82,6 +82,16 @@ install_tool() {
     local env_name="${target_env:-$name}"
     local env_path="/envs/conda/envs/${env_name}"
 
+    # mamba create on an existing prefix deletes and rebuilds it. /envs may be
+    # shared with other instances, which may be using that env right now.
+    if [[ -d "${env_path}/conda-meta" ]]; then
+        log_entry "FAILED" "$name" "conda" "env exists: $env_path"
+        echo "FAILED: conda env already exists: $env_path" >&2
+        echo "  Its binaries: ls $env_path/bin" >&2
+        echo "  To install into a new env: htool --env ${env_name}-2 $name" >&2
+        return 1
+    fi
+
     echo "--- Attempting conda install: $name → $env_path ---"
     if _HTOOL_BYPASS=1 mamba create -y -p "$env_path" -c bioconda -c conda-forge "$name" 2>&1; then
         symlink_env_binaries "$env_path"
@@ -110,6 +120,7 @@ install_tool() {
 }
 
 # --- Argument parsing --------------------------------------------------------
+ORIG_ARGS=("$@")
 TARGET_ENV=""
 ACTION="auto"  # auto = search+install, search = search-only
 
@@ -160,6 +171,12 @@ if [[ $# -eq 0 ]]; then
 fi
 
 TOOL_NAME="$1"
+
+# Search and install under the store lock, so two instances sharing /envs
+# install a missing tool once. Search-only runs take no lock.
+if [[ "$ACTION" == "auto" && "${HERMIT_LOCK_HELD:-}" != "1" ]]; then
+    exec /opt/hermit/bin/hlock "$0" "${ORIG_ARGS[@]}"
+fi
 
 # Search
 if search_tool "$TOOL_NAME"; then
