@@ -1,0 +1,6 @@
+image_version=5.0
+built=2026-12-08T17:20:18Z
+os=Ubuntu 26.04.1 LTS
+miniforge=26.9.4-2
+node=26.14.0
+gh=2.106.1

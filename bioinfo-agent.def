@@ -1,16 +1,16 @@
 Bootstrap: docker
-From: condaforge/mambaforge:latest
+From: ubuntu:resolute-20261123
 
 %labels
     Author bioinfo-agent
     Description Sandboxed AI data analyst environment for bioinformatics
-    Version 4.0
+    Version 5.0
 
 %environment
     # Runtime environment is injected via --cleanenv + --env-file by run_agent.sh.
     # This section only provides minimal fallback defaults for direct container use
     # (e.g., singularity exec bioinfo-agent.sif samtools --version).
-    export PATH=/envs/npm_global/bin:/envs/local/bin:/opt/node/bin:/opt/envs/biotools/bin:/opt/envs/pydata/bin:/envs/pip/bin:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin
+    export PATH=/envs/npm_global/bin:/envs/local/bin:/opt/node/bin:/opt/envs/pydata/bin:/opt/envs/biotools/bin:/envs/pip/bin:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin
     export SCREENDIR=/state/screens
 
 %post
@@ -18,13 +18,13 @@ From: condaforge/mambaforge:latest
     # Prevent interactive prompts during build
     # =========================================================================
     export DEBIAN_FRONTEND=noninteractive
-    ln -fs /usr/share/zoneinfo/Europe/Prague /etc/localtime
-    echo "Europe/Prague" > /etc/timezone
 
     # =========================================================================
     # System packages
     # =========================================================================
     apt-get update && apt-get install -y --no-install-recommends \
+        tzdata \
+        ca-certificates \
         build-essential \
         cmake \
         autoconf \
@@ -36,32 +36,79 @@ From: condaforge/mambaforge:latest
         liblzma-dev \
         libcurl4-openssl-dev \
         libssl-dev \
-        libncurses5-dev \
+        libncurses-dev \
         curl \
-        git \
         wget \
+        git \
+        openssh-client \
+        rsync \
+        zip \
         unzip \
+        bzip2 \
+        xz-utils \
+        zstd \
+        pigz \
+        parallel \
         screen \
         vim \
+        nano \
         less \
         tree \
+        file \
         inotify-tools \
         jq \
         procps \
         && rm -rf /var/lib/apt/lists/*
+    ln -fs /usr/share/zoneinfo/Europe/Prague /etc/localtime
+    echo "Europe/Prague" > /etc/timezone
+
+    ARCH=$(uname -m)                                     # x86_64 | aarch64
+    DEB_ARCH=$(echo "$ARCH" | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+    NODE_ARCH=$(echo "$ARCH" | sed 's/x86_64/x64/;s/aarch64/arm64/')
+    cd /tmp
+
+    # =========================================================================
+    # Miniforge (conda + mamba) in /opt/conda
+    # =========================================================================
+    MINIFORGE_VERSION=26.9.4-2
+    MF=Miniforge3-${MINIFORGE_VERSION}-Linux-${ARCH}.sh
+    curl -fsSLO "https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/${MF}"
+    curl -fsSL "https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/${MF}.sha256" \
+        | awk -v f="$MF" '{print $1"  "f}' | sha256sum -c -
+    bash "$MF" -b -p /opt/conda
+    rm -f "$MF"
+    export PATH=/opt/conda/bin:$PATH
+    conda clean -afy
 
     # =========================================================================
     # Node.js (baked in — stable dependency for AI agents)
-    # Downloaded as standalone binary to /opt/node, avoids apt/nodesource issues.
+    # Standalone binary in /opt/node, avoids apt/nodesource issues.
     # =========================================================================
-    NODE_VERSION=22.17.0
-    ARCH=$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')
-    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${ARCH}.tar.xz" \
-        | tar -xJ -C /opt
-    mv /opt/node-v${NODE_VERSION}-linux-${ARCH} /opt/node
+    NODE_VERSION=26.14.0
+    NODE_TAR=node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz
+    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TAR}"
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" \
+        | grep "  ${NODE_TAR}\$" | sha256sum -c -
+    tar -xJf "$NODE_TAR" -C /opt
+    rm -f "$NODE_TAR"
+    mv /opt/node-v${NODE_VERSION}-linux-${NODE_ARCH} /opt/node
     export PATH=/opt/node/bin:$PATH
     node --version
     npm --version
+
+    # =========================================================================
+    # GitHub CLI (gh). Credentials come from CONFIG_DIR/gh at runtime.
+    # =========================================================================
+    GH_VERSION=2.106.1
+    GH_TAR=gh_${GH_VERSION}_linux_${DEB_ARCH}.tar.gz
+    curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_TAR}"
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
+        | grep "  ${GH_TAR}\$" | sha256sum -c -
+    tar -xzf "$GH_TAR" -C /opt
+    rm -f "$GH_TAR"
+    mv /opt/gh_${GH_VERSION}_linux_${DEB_ARCH} /opt/gh
+    ln -sf /opt/gh/bin/gh /usr/local/bin/gh
+    gh --version
 
     # =========================================================================
     # ENV 1: biotools — CLI bioinformatics tools (C/C++ binaries)
@@ -117,10 +164,24 @@ From: condaforge/mambaforge:latest
     # =========================================================================
     mkdir -p /envs /state
 
+    # =========================================================================
+    # Record resolved versions (copied to locks/ in the repository)
+    # =========================================================================
+    conda list -p /opt/envs/biotools --explicit --md5 > /opt/envs/biotools.lock.txt
+    conda list -p /opt/envs/pydata   --explicit --md5 > /opt/envs/pydata.lock.txt
+    {
+        echo "image_version=5.0"
+        echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        . /etc/os-release && echo "os=${PRETTY_NAME}"
+        echo "miniforge=${MINIFORGE_VERSION}"
+        echo "node=${NODE_VERSION}"
+        echo "gh=${GH_VERSION}"
+    } > /opt/hermit-image.txt
+
 %runscript
     echo "=================================================="
-    echo "  Bioinfo Agent Container v4.0"
-    echo "  Supports: Claude Code | Codex CLI"
+    echo "  Bioinfo Agent Container v5.0"
+    echo "  Supports: Claude Code | Codex CLI | Copilot CLI | Antigravity CLI"
     echo "=================================================="
     echo ""
     echo "Paths are mounted at their original host locations."
@@ -143,6 +204,9 @@ From: condaforge/mambaforge:latest
     Baked-in environments (immutable, inside image):
       biotools  — samtools, bcftools, bedtools, bwa, minimap2, fastqc, multiqc
       pydata    — pandas, numpy, scipy, scikit-learn, matplotlib, pysam, cyvcf2
+
+    System tools: git, gh, zip/unzip, pigz, zstd, rsync, ssh, parallel, jq.
+    Resolved versions: /opt/hermit-image.txt, /opt/envs/*.lock.txt
 
     Runtime environments (persistent in /envs, agent-managed):
       rstats    — R, tidyverse, DESeq2, edgeR (created on first use)

@@ -7,6 +7,7 @@ set -euo pipefail
 # Usage:
 #   ./run_agent.sh --setup                        # Install agent CLIs
 #   ./run_agent.sh --auth claude                  # Authenticate
+#   ./run_agent.sh --auth gh                      # GitHub CLI (optional)
 #   ./run_agent.sh start                          # Start persistent instance
 #   ./run_agent.sh stop                           # Stop instance
 #   ./run_agent.sh claude                         # Attach Claude Code
@@ -65,6 +66,7 @@ CODEX_CONFIG_DIR="${CODEX_CONFIG_DIR:-${CONFIG_DIR}/codex}"
 OPENAI_CONFIG_DIR="${OPENAI_CONFIG_DIR:-${CONFIG_DIR}/openai}"
 COPILOT_CONFIG_DIR="${COPILOT_CONFIG_DIR:-${CONFIG_DIR}/copilot}"
 ANTIGRAVITY_CONFIG_DIR="${ANTIGRAVITY_CONFIG_DIR:-${CONFIG_DIR}/antigravity}"
+GH_CONFIG_DIR="${GH_CONFIG_DIR:-${CONFIG_DIR}/gh}"
 
 # --- End configuration -------------------------------------------------------
 
@@ -101,7 +103,8 @@ AGENT COMMANDS (instance must be running):
 
 SETUP COMMANDS (no instance needed):
   --setup           First-time setup: install agent CLIs into the store
-  --auth AGENT      Authenticate an agent (opens browser)
+  --auth AGENT      Authenticate an agent (opens browser); AGENT is
+                    claude, codex, copilot, antigravity or gh (GitHub CLI)
   --migrate         Convert an old-layout ENVS_DIR to store + state
 
 OPTIONS:
@@ -294,7 +297,7 @@ ensure_dirs() {
     mkdir -p "${STATE_DIR}/screens" && chmod 700 "${STATE_DIR}/screens"
     mkdir -p "${STATE_DIR}/home"
     mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_CONFIG_DIR" "$OPENAI_CONFIG_DIR"
-    mkdir -p "$COPILOT_CONFIG_DIR" "$ANTIGRAVITY_CONFIG_DIR"
+    mkdir -p "$COPILOT_CONFIG_DIR" "$ANTIGRAVITY_CONFIG_DIR" "$GH_CONFIG_DIR"
     [[ -n "$OUTPUT_DIR" ]] && mkdir -p "$OUTPUT_DIR"
 }
 
@@ -369,6 +372,7 @@ build_binds() {
     binds+=",${OPENAI_CONFIG_DIR}:${fake_home}/.config/openai:rw"
     binds+=",${COPILOT_CONFIG_DIR}:${fake_home}/.copilot:rw"
     binds+=",${ANTIGRAVITY_CONFIG_DIR}:${fake_home}/.gemini:rw"
+    binds+=",${GH_CONFIG_DIR}:${fake_home}/.config/gh:rw"
 
     # Agent context files — auto-mounted into workspace
     [[ -f "${SCRIPT_DIR}/CLAUDE.md" ]] && binds+=",${SCRIPT_DIR}/CLAUDE.md:${WORKSPACE_DIR}/CLAUDE.md:ro"
@@ -408,7 +412,7 @@ write_env_file() {
     echo "LD_LIBRARY_PATH=/envs/local/lib"                >> "$env_file"
     echo "NPM_CONFIG_PREFIX=/envs/npm_global"             >> "$env_file"
     echo "SCREENDIR=/state/screens"                        >> "$env_file"
-    echo "PATH=/opt/hermit/bin:/envs/npm_global/bin:/envs/local/bin:/opt/node/bin:/opt/envs/biotools/bin:/opt/envs/pydata/bin:/envs/pip/bin:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin" >> "$env_file"
+    echo "PATH=/opt/hermit/bin:/envs/npm_global/bin:/envs/local/bin:/opt/node/bin:/opt/envs/pydata/bin:/opt/envs/biotools/bin:/envs/pip/bin:/opt/conda/bin:/usr/local/bin:/usr/bin:/bin" >> "$env_file"
     echo "TERM=${TERM:-xterm-256color}"                   >> "$env_file"
     echo "LANG=C.UTF-8"                                   >> "$env_file"
     echo "LC_ALL=C.UTF-8"                                 >> "$env_file"
@@ -433,6 +437,24 @@ write_env_file() {
         echo "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}" >> "$env_file"
     [[ -n "${OPENAI_API_KEY:-}" ]] && \
         echo "OPENAI_API_KEY=${OPENAI_API_KEY}" >> "$env_file"
+    [[ -n "${GH_TOKEN:-}" ]] && \
+        echo "GH_TOKEN=${GH_TOKEN}" >> "$env_file"
+
+    # git over HTTPS authenticates through gh (login from --auth gh or
+    # GH_TOKEN). Set by environment so no .gitconfig is written per instance.
+    echo "GIT_CONFIG_COUNT=1"                             >> "$env_file"
+    echo "GIT_CONFIG_KEY_0=credential.https://github.com.helper" >> "$env_file"
+    echo "GIT_CONFIG_VALUE_0='!gh auth git-credential'"   >> "$env_file"
+
+    # Commit identity (optional). Quoted: names contain spaces.
+    if [[ -n "${GIT_AUTHOR_NAME:-}" ]]; then
+        echo "GIT_AUTHOR_NAME='${GIT_AUTHOR_NAME}'"       >> "$env_file"
+        echo "GIT_COMMITTER_NAME='${GIT_AUTHOR_NAME}'"    >> "$env_file"
+    fi
+    if [[ -n "${GIT_AUTHOR_EMAIL:-}" ]]; then
+        echo "GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL}"       >> "$env_file"
+        echo "GIT_COMMITTER_EMAIL=${GIT_AUTHOR_EMAIL}"    >> "$env_file"
+    fi
 
     echo "  Env file written: $env_file ($(wc -l < "$env_file") lines)"
 }
@@ -644,6 +666,7 @@ do_setup() {
         echo "    ./run_agent.sh --auth codex"
         echo "    ./run_agent.sh --auth copilot"
         echo "    ./run_agent.sh --auth antigravity"
+        echo "    ./run_agent.sh --auth gh        # optional, GitHub CLI"
         echo "========================================="
     '
 }
@@ -664,6 +687,7 @@ do_auth() {
     binds+=",${OPENAI_CONFIG_DIR}:${fake_home}/.config/openai:rw"
     binds+=",${COPILOT_CONFIG_DIR}:${fake_home}/.copilot:rw"
     binds+=",${ANTIGRAVITY_CONFIG_DIR}:${fake_home}/.gemini:rw"
+    binds+=",${GH_CONFIG_DIR}:${fake_home}/.config/gh:rw"
     write_env_file
     local env_file="${STATE_DIR}/hermit.env"
 
@@ -692,8 +716,16 @@ do_auth() {
             echo ""
             singularity exec --cleanenv --env-file "$env_file" --no-home --home "$fake_home" --bind "$binds" "$SIF_IMAGE" agy
             ;;
+        gh|github)
+            echo "Running: gh auth login"
+            echo "Choose HTTPS when asked for the git protocol. Prefer a"
+            echo "fine-grained token limited to the repositories the agent needs."
+            echo ""
+            singularity exec --cleanenv --env-file "$env_file" --no-home --home "$fake_home" --bind "$binds" "$SIF_IMAGE" \
+                gh auth login --hostname github.com --git-protocol https
+            ;;
         *)
-            echo "Unknown agent: $AGENT (use 'claude', 'codex', 'copilot', or 'antigravity')"
+            echo "Unknown agent: $AGENT (use 'claude', 'codex', 'copilot', 'antigravity', or 'gh')"
             exit 1
             ;;
     esac

@@ -85,9 +85,18 @@ chmod +x run_agent.sh
 ./run_agent.sh --auth copilot   # GitHub Copilot CLI
 ./run_agent.sh --auth antigravity  # Google Antigravity CLI
 ./run_agent.sh --auth codex     # Codex CLI
+./run_agent.sh --auth gh        # GitHub CLI (optional)
 ```
 
 Credentials are stored in `./config/`. Authenticate only the agents you use.
+
+**GitHub access (optional).** `--auth gh` logs the GitHub CLI in. `git`
+inside the container then pushes and pulls `https://github.com/...` URLs with
+the same login; SSH keys are not available. For headless servers set
+`GH_TOKEN` in `.env` instead. Agents run without permission prompts and can
+use the token, so create a fine-grained token limited to the repositories the
+agent should touch. Set `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` in `.env`
+for commit identity.
 
 ### 5. Run
 
@@ -304,8 +313,8 @@ in `--dev` with `pip install uv`.
 ┌─────────────────────────────────────────────────────┐
 │  Singularity Image (rebuilt rarely)                 │
 │  ┌───────────────────────────────────────────┐      │
-│  │ Mambaforge base + system packages         │      │
-│  │ Node.js 22 + build-essential + dev libs   │      │
+│  │ Ubuntu 26.04 + Miniforge + system tools   │      │
+│  │ Node.js 26 + gh + build-essential         │      │
 │  ├───────────────────────────────────────────┤      │
 │  │ /opt/envs/biotools                        │      │
 │  │   samtools, bcftools, bedtools, bwa, ...  │      │
@@ -423,6 +432,30 @@ screen -r qc                  # Reattach
 ```
 
 ---
+
+## Image Contents and Versions
+
+The image is based on Ubuntu 26.04 LTS. Pinned components:
+
+| Component | Version | Location |
+|---|---|---|
+| Ubuntu | 26.04 (`resolute-20261123`) | base |
+| Miniforge (conda, mamba) | 26.9.4-2 | `/opt/conda` |
+| Node.js | 26.14.0 LTS | `/opt/node` |
+| GitHub CLI | 2.106.1 | `/opt/gh` |
+
+System tools: git, gh, zip, unzip, pigz, zstd, xz, bzip2, rsync, ssh,
+parallel, jq, curl, wget, vim, nano, screen, build-essential, cmake.
+
+The `biotools` and `pydata` envs are resolved at build time. Their exact
+package versions are in `/opt/envs/*.lock.txt` inside the image and in
+`locks/` in this repository. `/opt/hermit-image.txt` records the build.
+
+**Upgrading from an image older than 5.0** (Ubuntu 20.04 base): conda envs
+and pip packages in the store keep working. Tools compiled into `/envs/local`
+against Ubuntu 20.04 libraries may fail to load and need rebuilding.
+
+Design: `docs/design/base-image.md`.
 
 ## Deploying to a New Server
 

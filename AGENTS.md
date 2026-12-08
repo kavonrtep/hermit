@@ -123,6 +123,17 @@ Direct installs are recorded in `/envs/installed.log` with status `DEV`.
 
 **biotools:** samtools, bcftools, bedtools, htslib, bwa, minimap2, fastqc, multiqc, trimmomatic
 **pydata:** pandas, numpy, scipy, scikit-learn, matplotlib, seaborn, plotly, biopython, pysam, cyvcf2, jupyterlab, ipython
+**system:** git, gh, zip, unzip, pigz, zstd, xz, bzip2, rsync, ssh, parallel, jq, curl, wget
+
+Image versions: `/opt/hermit-image.txt`. Exact package versions of the baked
+envs: `/opt/envs/biotools.lock.txt`, `/opt/envs/pydata.lock.txt`.
+
+### Git and GitHub
+
+`gh` works only after the user has authenticated (`gh auth status` to check).
+`git` over `https://github.com/...` uses the same login; SSH keys are not
+available in the container. Push, open pull requests or change repository
+settings only when the user asks for it.
 
 ## Workflow Approach
 
