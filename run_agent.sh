@@ -27,6 +27,8 @@ INSTANCE_NAME="${INSTANCE_NAME:-hermit}"
 [[ -f "${SCRIPT_DIR}/.env" ]] && source "${SCRIPT_DIR}/.env"
 
 SIF_IMAGE="${SIF_IMAGE:-${SCRIPT_DIR}/bioinfo-agent.sif}"
+# GitHub repository whose releases carry the image (--pull-image)
+HERMIT_REPO="${HERMIT_REPO:-kavonrtep/hermit}"
 
 # DATA PATHS (external — these vary per server/project):
 #   Mounted at their ORIGINAL host paths inside the container (no renaming).
@@ -111,6 +113,10 @@ SETUP COMMANDS (no instance needed):
   --auth AGENT      Authenticate an agent (opens browser); AGENT is
                     claude, codex, copilot, antigravity or gh (GitHub CLI)
   --migrate         Convert an old-layout ENVS_DIR to store + state
+  --pull-image [TAG]
+                    Download the image from a GitHub release and verify it.
+                    TAG: a release tag (v5.0.0) or 'latest'. Default: the tag
+                    of this checkout if it is on one, else the latest release.
 
 OPTIONS:
   --task "..."      Run autonomous task (non-interactive)
@@ -203,6 +209,9 @@ while [[ $# -gt 0 ]]; do
             MODE="auth"; AGENT="$2"; shift 2 ;;
         --migrate)
             MODE="migrate"; shift ;;
+        --pull-image)
+            MODE="pull-image"; shift
+            if [[ $# -gt 0 && "$1" != -* ]]; then PULL_TAG="$1"; shift; fi ;;
         --task)
             MODE="autonomous"; TASK_PROMPT="$2"; shift 2 ;;
         --task-id)
@@ -835,6 +844,57 @@ do_migrate() {
     echo "Done. Start with: ./run_agent.sh start"
 }
 
+do_pull_image() {
+    # Download bioinfo-agent.sif from a GitHub release, check its SHA-256,
+    # keep the current image as *-previous.sif. See docs/design/release-image.md.
+    local tag="${PULL_TAG:-}"
+    if [[ -z "$tag" ]]; then
+        tag=$(git -C "$SCRIPT_DIR" describe --tags --exact-match 2>/dev/null || true)
+        [[ -n "$tag" ]] && echo "Checkout is at tag $tag."
+    fi
+    if [[ -z "$tag" || "$tag" == latest ]]; then
+        tag=$(curl -fsSL "https://api.github.com/repos/${HERMIT_REPO}/releases/latest" \
+            | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1) || true
+        if [[ -z "$tag" ]]; then
+            echo "Error: could not find a release of ${HERMIT_REPO}." >&2
+            exit 1
+        fi
+        echo "Latest release: $tag"
+    fi
+
+    local base="https://github.com/${HERMIT_REPO}/releases/download/${tag}"
+    local part="${SIF_IMAGE}.part"
+    local expected actual
+    expected=$(curl -fsSL "${base}/bioinfo-agent.sif.sha256" | awk '{print $1}') || true
+    if [[ -z "$expected" ]]; then
+        echo "Error: release ${tag} has no bioinfo-agent.sif.sha256." >&2
+        echo "  Releases: https://github.com/${HERMIT_REPO}/releases" >&2
+        exit 1
+    fi
+
+    echo "Downloading ${base}/bioinfo-agent.sif"
+    # -C - resumes an interrupted download; the checksum catches a stale part.
+    curl -fL --retry 3 -C - --progress-bar -o "$part" "${base}/bioinfo-agent.sif"
+    actual=$(sha256sum "$part" | awk '{print $1}')
+    if [[ "$actual" != "$expected" ]]; then
+        echo "Error: checksum mismatch; removed the download. Run again." >&2
+        rm -f "$part"
+        exit 1
+    fi
+    echo "Checksum OK."
+
+    if [[ -f "$SIF_IMAGE" ]]; then
+        mv "$SIF_IMAGE" "${SIF_IMAGE%.sif}-previous.sif"
+        echo "Previous image kept as ${SIF_IMAGE%.sif}-previous.sif"
+    fi
+    mv "$part" "$SIF_IMAGE"
+    singularity exec "$SIF_IMAGE" cat /opt/hermit-image.txt 2>/dev/null || true
+    if instance_running; then
+        echo "Instance '$INSTANCE_NAME' still runs the previous image."
+        echo "  Restart it: ./run_agent.sh stop && ./run_agent.sh start"
+    fi
+}
+
 do_interactive() {
     check_store_layout
     if ! instance_running; then
@@ -1021,6 +1081,7 @@ case $MODE in
     setup)       do_setup ;;
     auth)        do_auth ;;
     migrate)     do_migrate ;;
+    pull-image)  do_pull_image ;;
     interactive) do_interactive ;;
     autonomous)  do_autonomous ;;
 esac

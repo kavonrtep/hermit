@@ -1,10 +1,15 @@
 Bootstrap: docker
 From: ubuntu:resolute-20261123
 
+%arguments
+    # Set by the release workflow from the git tag (v5.0.0 -> 5.0.0):
+    #   apptainer build --build-arg HERMIT_VERSION=5.0.0 ...
+    HERMIT_VERSION=dev
+
 %labels
     Author bioinfo-agent
     Description Sandboxed AI data analyst environment for bioinformatics
-    Version 5.0
+    Version {{ HERMIT_VERSION }}
 
 %environment
     # Runtime environment is injected via --cleanenv + --env-file by run_agent.sh.
@@ -165,12 +170,12 @@ From: ubuntu:resolute-20261123
     mkdir -p /envs /state
 
     # =========================================================================
-    # Record resolved versions (copied to locks/ in the repository)
+    # Record resolved versions (attached to the GitHub release)
     # =========================================================================
     conda list -p /opt/envs/biotools --explicit --md5 > /opt/envs/biotools.lock.txt
     conda list -p /opt/envs/pydata   --explicit --md5 > /opt/envs/pydata.lock.txt
     {
-        echo "image_version=5.0"
+        echo "image_version={{ HERMIT_VERSION }}"
         echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         . /etc/os-release && echo "os=${PRETTY_NAME}"
         echo "miniforge=${MINIFORGE_VERSION}"
@@ -180,7 +185,7 @@ From: ubuntu:resolute-20261123
 
 %runscript
     echo "=================================================="
-    echo "  Bioinfo Agent Container v5.0"
+    echo "  Bioinfo Agent Container {{ HERMIT_VERSION }}"
     echo "  Supports: Claude Code | Codex CLI | Copilot CLI | Antigravity CLI"
     echo "=================================================="
     echo ""

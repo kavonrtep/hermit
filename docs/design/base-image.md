@@ -26,7 +26,8 @@ floating. Common utilities were missing: `zip`, `rsync`, `ssh`, `pigz`,
 
 - `biotools` and `pydata` are resolved at build time. The resolved package
   lists are written to `/opt/envs/*.lock.txt` (`conda list --explicit
-  --md5`) and copied to `locks/` in the repository after each build.
+  --md5`) and attached to the GitHub release of each image
+  (`docs/design/release-image.md`).
   `pydata` stays on Python 3.12, so packages already in `/envs/pip` keep
   importing.
 - `PATH` lists `pydata` before `biotools`. `biotools` pulls in its own
@@ -72,5 +73,5 @@ Tools compiled into `/envs/local` against Ubuntu 20.04 system libraries
 
 - Moving the baked envs to a newer Python. That would make `/envs/pip`
   packages with compiled extensions unimportable in existing stores.
-- Exact rebuilds from `locks/`. The lock files document a build; the def
+- Exact rebuilds from the lock files. They document a build; the def
   file does not install from them.

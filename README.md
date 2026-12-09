@@ -38,17 +38,30 @@ hermit/
 
 ## Quick Start
 
-### 1. Get the code and build the image
+### 1. Get the code and the image
 
 ```bash
-git clone git@github.com:kavonrtep/hermit.git
+git clone https://github.com/kavonrtep/hermit.git
 cd hermit
-sudo singularity build bioinfo-agent.sif bioinfo-agent.def
+./run_agent.sh --pull-image
 ```
 
-The image is not in the repository. Without root, try
-`singularity build --fakeroot`, or copy a built `.sif` from a colleague on
-the same architecture.
+`--pull-image` downloads `bioinfo-agent.sif` (about 1.5 GB, x86_64) from a
+[GitHub release](https://github.com/kavonrtep/hermit/releases) and checks
+its SHA-256 checksum. It takes the release matching the checked-out tag, or
+the latest release; `--pull-image v5.0.0` selects one. The same image is in
+the GitHub Container Registry:
+
+```bash
+singularity pull bioinfo-agent.sif oras://ghcr.io/kavonrtep/hermit:5.0.0
+```
+
+To build the image yourself instead (needs root or `--fakeroot`, about
+45 minutes):
+
+```bash
+sudo singularity build bioinfo-agent.sif bioinfo-agent.def
+```
 
 ### 2. Configure data paths
 
@@ -136,9 +149,7 @@ For a checkout set up before December 2026 (image 4.x, software in
 ```bash
 ./run_agent.sh stop                    # 1. stop the instance
 git pull                               # 2. update hermit
-mv bioinfo-agent.sif bioinfo-agent-4.0.sif
-sudo singularity build bioinfo-agent.sif bioinfo-agent.def
-                                       # 3. new image, or copy a built .sif
+./run_agent.sh --pull-image           # 3. new image (old kept as *-previous.sif)
 ./run_agent.sh --migrate               # 4. once per store, old layout only
 echo 'PROJECT_DIR=..' >> .env          # 5. optional: start in the project
 ./run_agent.sh start                   # 6. start; delete files it lists
@@ -152,10 +163,11 @@ using this checkout's image, is running.
 instructions. Your `.env`, `config/` (credentials), `envs/` and
 `workspace/` are not tracked and stay as they are.
 
-**3. Image.** The image is not in git. Build it (without root, try
-`--fakeroot`) or copy `bioinfo-agent.sif` from a colleague on the same
-architecture. Keep the old image until the new one works. Image 5.0 is
-based on Ubuntu 26.04; see [Image Contents and Versions](#image-contents-and-versions).
+**3. Image.** `--pull-image` downloads the image of the latest release, or
+of the checked-out tag, and renames the current image to
+`bioinfo-agent-previous.sif`. Delete that once the new image works. To
+build instead, see Quick Start step 1. Image 5.0 is based on Ubuntu 26.04;
+see [Image Contents and Versions](#image-contents-and-versions).
 
 **4. Migrate the store.** Old stores keep per-instance state inside
 `./envs`; `start` refuses them until they are converted. `--migrate` moves
@@ -537,8 +549,8 @@ System tools: git, gh, zip, unzip, pigz, zstd, xz, bzip2, rsync, ssh,
 parallel, jq, curl, wget, vim, nano, screen, build-essential, cmake.
 
 The `biotools` and `pydata` envs are resolved at build time. Their exact
-package versions are in `/opt/envs/*.lock.txt` inside the image and in
-`locks/` in this repository. `/opt/hermit-image.txt` records the build.
+package versions are in `/opt/envs/*.lock.txt` inside the image and are
+attached to each GitHub release. `/opt/hermit-image.txt` records the build.
 
 To move an existing checkout to this image, see
 [Upgrading an existing checkout](#upgrading-an-existing-checkout).
@@ -561,7 +573,7 @@ does not copy them. Run `--auth` again on the new server. Collaborators
 should clone the repository instead (Quick Start step 1) and use their own
 credentials.
 
-Different architecture? Rebuild the image:
+Released images are x86_64. On another architecture, build the image:
 ```bash
 sudo singularity build bioinfo-agent.sif bioinfo-agent.def
 ```
@@ -575,9 +587,28 @@ npm update -g @openai/codex
 npm update -g @github/copilot
 # Antigravity updates when ./run_agent.sh --setup is run again.
 
-# Rebuild image (rare)
-sudo singularity build --force bioinfo-agent.sif bioinfo-agent.def
+# New image
+./run_agent.sh --pull-image
 ```
+
+### Releasing a new image
+
+Images are built by GitHub Actions (`.github/workflows/release-image.yml`)
+when a version tag is pushed:
+
+```bash
+git tag v5.1.0 && git push origin v5.1.0
+```
+
+The workflow builds the image with `HERMIT_VERSION=5.1.0`, checks that the
+main tools run, and publishes:
+
+* GitHub release `v5.1.0` with `bioinfo-agent.sif`, `bioinfo-agent.sif.sha256`,
+  `biotools.lock.txt`, `pydata.lock.txt` and `hermit-image.txt`.
+* `oras://ghcr.io/kavonrtep/hermit:5.1.0` and `:latest`.
+
+The build takes about an hour. To rebuild an existing tag, run the workflow
+by hand (Actions → Release image → Run workflow) with that tag.
 
 ---
 
