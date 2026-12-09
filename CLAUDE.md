@@ -25,8 +25,14 @@ scripts, and output are identical inside and outside the container.
 | `$DATA_INPUT_DIRS`  | READ-ONLY | Source data directories (comma-separated) |
 | `$DATA_OUTPUT_DIR`  | writable  | Final results (same drive as input) |
 | `$DATA_REFS_DIR`    | READ-ONLY | Reference genomes (if mounted)   |
+| `$HERMIT_PROJECT_DIR` | writable | Project being worked on (if set); start directory |
+| `$HERMIT_WORKSPACE` | writable | Scratch space for temporaries |
 
-The workspace directory is for temp files only (sorting, indexing, scratch).
+The workspace (`$HERMIT_WORKSPACE`) is for temp files only (sorting, indexing,
+scratch).
+
+When hermit is cloned inside the project, its own directory is read-only
+(except its workspace). Do not try to change hermit's files.
 
 Check your actual paths:
 ```bash

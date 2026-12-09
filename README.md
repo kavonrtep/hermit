@@ -65,7 +65,14 @@ inside the container — paths in logs, scripts, and output match exactly.
 INPUT_DIRS=/mnt/ceph/454_data,/mnt/ceph/shared_data  # read-only
 OUTPUT_DIR=/mnt/ceph/users/yourname/results  # read-write
 REFS_DIR=/mnt/ceph/references                # optional, read-only
+PROJECT_DIR=..                               # optional, see below
 ```
+
+`PROJECT_DIR` is the project the agent works on, usually the repository that
+hermit is cloned into. It is mounted read-write, and `shell` and the agents
+start in it. A relative path is taken from the hermit directory, so `..`
+means "the directory containing hermit". Without `PROJECT_DIR`, sessions
+start in `./workspace`.
 
 **Tip:** Symlink workspace to local SSD for fast temp I/O:
 ```bash
@@ -105,12 +112,12 @@ for commit identity.
 # Start the persistent container instance
 ./run_agent.sh start
 
-./run_agent.sh copilot
-./run_agent.sh antigravity
-# Attach agents (each in a separate terminal)
+# Attach agents (each in a separate terminal); they start in PROJECT_DIR
 ./run_agent.sh claude
 ./run_agent.sh codex
-./run_agent.sh shell       # bash with screen for multi-agent
+./run_agent.sh copilot
+./run_agent.sh antigravity
+./run_agent.sh shell       # bash; run agents inside screen
 
 # Autonomous tasks
 ./run_agent.sh claude --task "Run FastQC on /mnt/ceph/454_data/run01/*.fastq.gz"
@@ -122,6 +129,42 @@ for commit identity.
 ---
 
 ## Scenarios
+
+### Typical: hermit inside a project repository
+
+```
+my_project/              PROJECT_DIR=..  (read-write, start directory)
+├── CLAUDE.md            project instructions, loaded by Claude Code
+├── src/ ...
+└── hermit/              this repository (read-only inside the container)
+    ├── .env
+    └── workspace/       scratch (read-write)
+```
+
+```bash
+cd my_project/hermit
+./run_agent.sh start
+./run_agent.sh shell     # opens in my_project/
+claude --dangerously-skip-permissions
+```
+
+Claude Code reads both hermit's instructions and hooks and the project's
+own `CLAUDE.md` and `.claude/settings.json`. Hermit's files are mounted at
+the system-wide locations `/etc/claude-code/CLAUDE.md` and
+`/etc/claude-code/managed-settings.json`, so they apply in any directory
+and project settings cannot turn the hooks off. Codex reads hermit's
+`AGENTS.md` from `~/.codex/AGENTS.md` and the project's `AGENTS.md` from
+the project.
+
+Inside the container the hermit directory is read-only, apart from
+`workspace/`. The agent cannot change hermit's scripts, hooks or
+instructions. A data directory inside the project (listed in `INPUT_DIRS`)
+stays read-only.
+
+Add `hermit/` to the project's `.gitignore`, or keep hermit as a git
+submodule.
+
+### Sharing software between instances
 
 Two settings decide what instances share:
 
@@ -136,12 +179,12 @@ Instances on the same host must have different `INSTANCE_NAME` values.
 Data paths, credentials (`CONFIG_DIR`) and scratch (`WORKSPACE_DIR`) are set
 independently of the store.
 
-### A. One project
+#### A. One project
 
 Set nothing beyond the Quick Start. Software goes to `./envs`, state to
 `./envs-state/hermit`.
 
-### B. Several projects, fully separate
+#### B. Several projects, fully separate
 
 Use one checkout per project. Each checkout has its own `.env`, its own
 `./envs` and its own `./config`.
@@ -158,7 +201,7 @@ need different tool versions or must stay reproducible independently.
 To avoid authenticating in every checkout, point all of them at one
 credentials directory with `CONFIG_DIR=/home/yourname/hermit-config`.
 
-### C. Several projects, shared software
+#### C. Several projects, shared software
 
 Use one checkout per project, as in B, and set the same `STORE_DIR` in each
 `.env`:
@@ -195,12 +238,12 @@ Rules in a shared store:
   the disk saving is lost.
 - A store is used by one Unix user. Collaborators each keep their own store.
 
-### D. Mixed
+#### D. Mixed
 
 Combine B and C: routine projects share `/mnt/data/hermit-store`, a project
 that must stay isolated keeps the default `./envs` in its own checkout.
 
-### Several instances from one checkout
+#### Several instances from one checkout
 
 Instances can also be started from one checkout with environment variables:
 
@@ -229,6 +272,10 @@ writes a `STORE` marker. Installed software stays in place. Do not run an
 older checkout of hermit against a converted store; it recreates the old
 layout and the new version then refuses the store again.
 
+Older versions also mounted `CLAUDE.md`, `AGENTS.md`, `.claude/settings.json`
+and `.codex/config.toml` into `workspace/`. These copies are no longer used;
+`start` lists any that remain so you can delete them.
+
 ---
 
 ## Development Mode (install bypass)
@@ -241,12 +288,13 @@ guards for that session.
 
 ### Configure a writable source tree (optional)
 
-Data dirs (`INPUT_DIRS`) stay read-only. For code you edit, set a separate
-writable mount in `.env`:
+Data dirs (`INPUT_DIRS`) stay read-only. For code you edit, set `PROJECT_DIR`
+in `.env` (see Quick Start); it is mounted read-write and sessions start in
+it:
 
 ```bash
 # .env
-PROJECT_DIR=/home/yourname/projects/my_server   # mounted read-write, same path
+PROJECT_DIR=/home/yourname/projects/my_server   # or .. if hermit is inside it
 ```
 
 ### Run with guards lifted

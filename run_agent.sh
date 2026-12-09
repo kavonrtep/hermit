@@ -36,10 +36,15 @@ INPUT_DIRS="${INPUT_DIRS:-}"
 OUTPUT_DIR="${OUTPUT_DIR:-}"
 REFS_DIR="${REFS_DIR:-}"
 
-# PROJECT_DIR (optional): a writable source tree for software development
-#   (e.g. a server checkout). Mounted read-write at its original host path.
-#   Distinct from data dirs — this is code you edit, not data you analyse.
+# PROJECT_DIR (optional): the project the agent works on, e.g. the repository
+#   hermit is cloned into (PROJECT_DIR=..). Mounted read-write at its original
+#   host path; shell and agents start in it. A relative path is taken from the
+#   hermit directory. Without it, they start in WORKSPACE_DIR.
 PROJECT_DIR="${PROJECT_DIR:-}"
+if [[ -n "$PROJECT_DIR" ]]; then
+    [[ "$PROJECT_DIR" == /* ]] || PROJECT_DIR="${SCRIPT_DIR}/${PROJECT_DIR}"
+    PROJECT_DIR="$(realpath -m -s "$PROJECT_DIR")"
+fi
 
 # INTERNAL PATHS (self-contained — travel with the project):
 WORKSPACE_DIR="${WORKSPACE_DIR:-${SCRIPT_DIR}/workspace}"
@@ -124,7 +129,7 @@ ENVIRONMENT VARIABLES (data paths — set in .env):
   INPUT_DIRS          Comma-separated read-only data dirs    [REQUIRED]
   OUTPUT_DIR          Writable results directory              [REQUIRED]
   REFS_DIR            Reference genomes (read-only)           [optional]
-  PROJECT_DIR         Writable source tree for development    [optional]
+  PROJECT_DIR         Project to work on: writable, start dir [optional]
 
 ENVIRONMENT VARIABLES (internal — default to project subdirectories):
   WORKSPACE_DIR       Scratch/temp storage                    [./workspace]
@@ -257,6 +262,10 @@ check_data_paths() {
         echo "  Example: OUTPUT_DIR=/mnt/ceph/users/petr/results"
         exit 1
     fi
+    if [[ -n "$PROJECT_DIR" && ! -d "$PROJECT_DIR" ]]; then
+        echo "Error: PROJECT_DIR does not exist: $PROJECT_DIR"
+        exit 1
+    fi
     # Validate each input dir exists
     IFS=',' read -ra DIRS <<< "$INPUT_DIRS"
     for dir in "${DIRS[@]}"; do
@@ -289,7 +298,6 @@ check_store_layout() {
 ensure_dirs() {
     check_store_layout
     mkdir -p "$WORKSPACE_DIR" "$STORE_DIR" "$STATE_DIR" "$CONFIG_DIR"
-    mkdir -p "${WORKSPACE_DIR}/.claude" "${WORKSPACE_DIR}/.codex"
     mkdir -p "${STORE_DIR}/conda/envs" "${STORE_DIR}/conda/pkgs" "${STORE_DIR}/pip"
     mkdir -p "${STORE_DIR}/local/bin" "${STORE_DIR}/local/lib" "${STORE_DIR}/local/include"
     mkdir -p "${STORE_DIR}/npm_global" "${STORE_DIR}/.instances"
@@ -298,7 +306,24 @@ ensure_dirs() {
     mkdir -p "${STATE_DIR}/home"
     mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_CONFIG_DIR" "$OPENAI_CONFIG_DIR"
     mkdir -p "$COPILOT_CONFIG_DIR" "$ANTIGRAVITY_CONFIG_DIR" "$GH_CONFIG_DIR"
+    # Mount point for hermit's AGENTS.md inside the bound Codex home
+    [[ -e "${CODEX_CONFIG_DIR}/AGENTS.md" ]] || touch "${CODEX_CONFIG_DIR}/AGENTS.md"
     [[ -n "$OUTPUT_DIR" ]] && mkdir -p "$OUTPUT_DIR"
+    warn_workspace_leftovers
+}
+
+warn_workspace_leftovers() {
+    # Before agent context moved to /etc/claude-code and ~/.codex, it was
+    # mounted into the workspace. Stale copies there would load twice.
+    local f found=()
+    for f in CLAUDE.md AGENTS.md .claude/settings.json .codex/config.toml; do
+        [[ -e "${WORKSPACE_DIR}/${f}" ]] && found+=("${WORKSPACE_DIR}/${f}")
+    done
+    if [[ ${#found[@]} -gt 0 ]]; then
+        echo "Note: leftover agent files from an older hermit version in the workspace."
+        echo "  They are no longer used and may load as outdated instructions. Remove:"
+        printf '    rm %s\n' "${found[@]}"
+    fi
 }
 
 write_store_marker() {
@@ -328,6 +353,18 @@ build_binds() {
     local task_output="${1:-}"
     local fake_home="${STATE_DIR}/home"
     local binds=""
+
+    # Project — same path, WRITABLE. Mounted first: later mounts (read-only
+    # data, hermit directory) take precedence for paths inside it.
+    if [[ -n "${PROJECT_DIR:-}" ]] && [[ -d "$PROJECT_DIR" ]]; then
+        binds+="${PROJECT_DIR}:${PROJECT_DIR}:rw"
+        # hermit cloned inside the project: keep its scripts, hooks and
+        # agent instructions read-only. Workspace and state are re-mounted
+        # writable below.
+        if [[ "$SCRIPT_DIR/" == "$PROJECT_DIR"/* ]]; then
+            binds+=",${SCRIPT_DIR}:${SCRIPT_DIR}:ro"
+        fi
+    fi
 
     # Data mounts — same path inside and outside container
     if [[ -n "$INPUT_DIRS" ]]; then
@@ -361,10 +398,8 @@ build_binds() {
         binds+=",${REFS_DIR}:${REFS_DIR}:ro"
     fi
 
-    # Project source tree — same path, WRITABLE (development use)
-    if [[ -n "${PROJECT_DIR:-}" ]] && [[ -d "$PROJECT_DIR" ]]; then
-        binds+=",${PROJECT_DIR}:${PROJECT_DIR}:rw"
-    fi
+    # Fake home again, in case the hermit directory (read-only above) holds it
+    binds+=",${fake_home}:${fake_home}:rw"
 
     # Agent credentials — mounted into the fake home
     binds+=",${CLAUDE_CONFIG_DIR}:${fake_home}/.claude:rw"
@@ -374,9 +409,14 @@ build_binds() {
     binds+=",${ANTIGRAVITY_CONFIG_DIR}:${fake_home}/.gemini:rw"
     binds+=",${GH_CONFIG_DIR}:${fake_home}/.config/gh:rw"
 
-    # Agent context files — auto-mounted into workspace
-    [[ -f "${SCRIPT_DIR}/CLAUDE.md" ]] && binds+=",${SCRIPT_DIR}/CLAUDE.md:${WORKSPACE_DIR}/CLAUDE.md:ro"
-    [[ -f "${SCRIPT_DIR}/AGENTS.md" ]] && binds+=",${SCRIPT_DIR}/AGENTS.md:${WORKSPACE_DIR}/AGENTS.md:ro"
+    # Agent context and settings, mounted at system-wide locations so they
+    # apply whatever directory the agent starts in (see
+    # docs/design/project-start-dir.md). Claude Code reads /etc/claude-code;
+    # Codex reads /etc/codex/config.toml and $CODEX_HOME/AGENTS.md.
+    [[ -f "${SCRIPT_DIR}/CLAUDE.md" ]] && \
+        binds+=",${SCRIPT_DIR}/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro"
+    [[ -f "${SCRIPT_DIR}/AGENTS.md" ]] && \
+        binds+=",${SCRIPT_DIR}/AGENTS.md:${fake_home}/.codex/AGENTS.md:ro"
 
     # Agent wrapper scripts and hooks
     local agent_dir="${SCRIPT_DIR}/agent"
@@ -384,9 +424,9 @@ build_binds() {
         binds+=",${agent_dir}/bin:/opt/hermit/bin:ro"
         binds+=",${agent_dir}/hooks:/opt/hermit/hooks:ro"
         [[ -f "${agent_dir}/settings.json" ]] && \
-            binds+=",${agent_dir}/settings.json:${WORKSPACE_DIR}/.claude/settings.json:ro"
+            binds+=",${agent_dir}/settings.json:/etc/claude-code/managed-settings.json:ro"
         [[ -f "${agent_dir}/codex-config.toml" ]] && \
-            binds+=",${agent_dir}/codex-config.toml:${WORKSPACE_DIR}/.codex/config.toml:ro"
+            binds+=",${agent_dir}/codex-config.toml:/etc/codex/config.toml:ro"
     fi
 
     echo "$binds"
@@ -407,6 +447,8 @@ write_env_file() {
     echo "DATA_INPUT_DIRS=${INPUT_DIRS:-}"               >> "$env_file"
     echo "DATA_OUTPUT_DIR=${OUTPUT_DIR:-}"                >> "$env_file"
     echo "DATA_REFS_DIR=${REFS_DIR:-}"                    >> "$env_file"
+    echo "HERMIT_WORKSPACE=${WORKSPACE_DIR}"              >> "$env_file"
+    echo "HERMIT_PROJECT_DIR=${PROJECT_DIR:-}"            >> "$env_file"
     echo "CONDA_ENVS_PATH=/envs/conda/envs"              >> "$env_file"
     echo "CONDA_PKGS_DIRS=/envs/conda/pkgs"              >> "$env_file"
     echo "LD_LIBRARY_PATH=/envs/local/lib"                >> "$env_file"
@@ -457,6 +499,11 @@ write_env_file() {
     fi
 
     echo "  Env file written: $env_file ($(wc -l < "$env_file") lines)"
+}
+
+start_dir() {
+    # Where shell and agents start: the project if set, else the workspace.
+    echo "${PROJECT_DIR:-$WORKSPACE_DIR}"
 }
 
 instance_running() {
@@ -809,7 +856,7 @@ do_interactive() {
             echo "Attaching Claude Code to instance '$INSTANCE_NAME'..."
             echo "=================================================="
             singularity exec --cleanenv --env-file "$env_file" \
-                --pwd "${WORKSPACE_DIR}" \
+                --pwd "$(start_dir)" \
                 "instance://${INSTANCE_NAME}" \
                 claude --dangerously-skip-permissions
             ;;
@@ -817,7 +864,7 @@ do_interactive() {
             echo "Attaching Codex CLI to instance '$INSTANCE_NAME'..."
             echo "=================================================="
             singularity exec --cleanenv --env-file "$env_file" \
-                --pwd "${WORKSPACE_DIR}" \
+                --pwd "$(start_dir)" \
                 "instance://${INSTANCE_NAME}" \
                 codex-wrapper --dangerously-bypass-approvals-and-sandbox
             ;;
@@ -825,7 +872,7 @@ do_interactive() {
             echo "Attaching GitHub Copilot CLI to instance '$INSTANCE_NAME'..."
             echo "=================================================="
             singularity exec --cleanenv --env-file "$env_file" \
-                --pwd "${WORKSPACE_DIR}" \
+                --pwd "$(start_dir)" \
                 "instance://${INSTANCE_NAME}" \
                 copilot
             ;;
@@ -833,7 +880,7 @@ do_interactive() {
             echo "Attaching Antigravity CLI to instance '$INSTANCE_NAME'..."
             echo "=================================================="
             singularity exec --cleanenv --env-file "$env_file" \
-                --pwd "${WORKSPACE_DIR}" \
+                --pwd "$(start_dir)" \
                 "instance://${INSTANCE_NAME}" \
                 agy
             ;;
@@ -846,7 +893,7 @@ do_interactive() {
             echo "  screen -r myagent          # Reattach"
             echo "=================================================="
             singularity exec --cleanenv --env-file "$env_file" \
-                --pwd "${WORKSPACE_DIR}" \
+                --pwd "$(start_dir)" \
                 "instance://${INSTANCE_NAME}" \
                 bash
             ;;
@@ -891,7 +938,7 @@ ${TASK_PROMPT}"
     case $AGENT in
         claude)
             singularity exec --cleanenv --env-file "$env_file" \
-                --pwd "${WORKSPACE_DIR}" \
+                --pwd "$(start_dir)" \
                 "instance://${INSTANCE_NAME}" \
                 claude --dangerously-skip-permissions \
                 -p "$(printf '%s' "$FULL_PROMPT")" \
@@ -899,7 +946,7 @@ ${TASK_PROMPT}"
             ;;
         codex)
             singularity exec --cleanenv --env-file "$env_file" \
-                --pwd "${WORKSPACE_DIR}" \
+                --pwd "$(start_dir)" \
                 "instance://${INSTANCE_NAME}" \
                 codex-wrapper --dangerously-bypass-approvals-and-sandbox \
                 --quiet "$(printf '%s' "$FULL_PROMPT")" \
