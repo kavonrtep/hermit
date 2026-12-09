@@ -29,6 +29,7 @@ hermit/
 ├── .env                     Configuration (data paths, API keys)
 ├── CLAUDE.md                Context file for Claude Code
 ├── AGENTS.md                Context file for Codex CLI
+├── extras/claude-bwrap.sh   Claude Code in bubblewrap, without hermit
 ├── config/                  Agent credentials (auto-created)
 ├── envs/                    Software store, mounted at /envs (auto-created)
 ├── envs-state/NAME/         Per-instance state: home, screens, env file
@@ -501,3 +502,84 @@ sudo singularity build --force bioinfo-agent.sif bioinfo-agent.def
 4. **Network is shared** — agents can reach APIs and package repos
 
 This protects against a **confused AI agent**, not a malicious attacker.
+
+---
+
+## Alternative: Claude Code in bubblewrap (without hermit)
+
+For short work on a workstation, such as editing code in one repository with
+tools already installed on the host, a hermit instance is not required.
+`extras/claude-bwrap.sh` runs Claude Code under bubblewrap (`bwrap`), the
+unprivileged sandbox used by Flatpak. No image, store or setup step is
+involved.
+
+Inside the sandbox:
+
+| Path | Access |
+|---|---|
+| `/usr`, `/etc` | read-only |
+| directories given with `-r` | read-only |
+| project directory given with `-p` | read-write, working directory |
+| `~/.claude`, `~/.claude.json` | read-write (login, settings, history) |
+| rest of `$HOME`, `/mnt`, `/home`, other paths | not visible |
+| `/tmp` | empty, private to the sandbox |
+| network | shared with the host |
+
+The limits apply to the whole Claude process, including its Read, Edit and
+Write tools, so they hold with `--dangerously-skip-permissions`.
+
+### Installation (Ubuntu)
+
+```bash
+sudo apt install bubblewrap git ripgrep
+curl -fsSL https://claude.ai/install.sh | bash    # Claude Code, native installer
+claude                                            # log in once, outside the sandbox
+```
+
+Check that unprivileged sandboxes are allowed:
+
+```bash
+bwrap --ro-bind / / true && echo ok
+```
+
+If this fails with `setting up uid map: Permission denied`, AppArmor blocks
+unprivileged user namespaces (default since Ubuntu 24.04). Ubuntu ships the
+AppArmor profile `bwrap-userns-restrict` for `bwrap`; check that it is loaded
+with `sudo aa-status | grep bwrap`.
+
+### Usage
+
+```bash
+extras/claude-bwrap.sh -p PROJECT_DIR [-r RO_DIR]... [-- CLAUDE_ARGS...]
+```
+
+Example: two read-only data directories and one writable project:
+
+```bash
+extras/claude-bwrap.sh \
+    -p ~/projects/wheat_analysis \
+    -r /mnt/ceph/wheat_raw \
+    -r /mnt/ceph/references \
+    -- --dangerously-skip-permissions
+```
+
+Claude starts in `~/projects/wheat_analysis`. It can read
+`/mnt/ceph/wheat_raw` and `/mnt/ceph/references`; writes there fail with
+`Read-only file system`. Results go to the project directory, or add a
+writable output directory by editing the script (`--bind DIR DIR`).
+
+### Notes
+
+- **Software.** Only host programs under `/usr` are available. A conda or
+  pixi installation in `$HOME` is hidden; add `--ro-bind ~/miniforge3
+  ~/miniforge3` to the script to use its envs read-only.
+- **Git.** `~/.gitconfig` and `~/.ssh` are hidden, so commits have no
+  identity and SSH remotes fail. Set `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL`
+  (add `--setenv`), or bind `~/.gitconfig` read-only. Do not bind `~/.ssh`.
+- **Updates.** The auto-updater is disabled inside the sandbox, because the
+  install directory is read-only. Run `claude update` outside it.
+- **Other agents.** The same pattern works for Codex or Copilot: bind their
+  binary and their config directory (`~/.codex`, `~/.copilot`) instead.
+- **When to use hermit instead:** reproducible software (image, locks,
+  install log), agents that install tools, several long-running agents,
+  MetaCentrum, or a setup shared with collaborators.
