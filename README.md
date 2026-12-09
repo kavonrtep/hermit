@@ -128,6 +128,65 @@ for commit identity.
 
 ---
 
+## Upgrading an existing checkout
+
+For a checkout set up before December 2026 (image 4.x, software in
+`./envs` with the old layout). Run in the hermit directory:
+
+```bash
+./run_agent.sh stop                    # 1. stop the instance
+git pull                               # 2. update hermit
+mv bioinfo-agent.sif bioinfo-agent-4.0.sif
+sudo singularity build bioinfo-agent.sif bioinfo-agent.def
+                                       # 3. new image, or copy a built .sif
+./run_agent.sh --migrate               # 4. once per store, old layout only
+echo 'PROJECT_DIR=..' >> .env          # 5. optional: start in the project
+./run_agent.sh start                   # 6. start; delete files it lists
+```
+
+**1. Stop.** Mounts and the image are fixed when an instance starts.
+`--migrate` also refuses to run while an instance with this name, or one
+using this checkout's image, is running.
+
+**2. Update.** `git pull` brings the launcher, wrappers, hooks and agent
+instructions. Your `.env`, `config/` (credentials), `envs/` and
+`workspace/` are not tracked and stay as they are.
+
+**3. Image.** The image is not in git. Build it (without root, try
+`--fakeroot`) or copy `bioinfo-agent.sif` from a colleague on the same
+architecture. Keep the old image until the new one works. Image 5.0 is
+based on Ubuntu 26.04; see [Image Contents and Versions](#image-contents-and-versions).
+
+**4. Migrate the store.** Old stores keep per-instance state inside
+`./envs`; `start` refuses them until they are converted. `--migrate` moves
+`home/` and `screens/` to `./envs-state/${INSTANCE_NAME}/`, moves the
+Antigravity binary into the store, and writes a `STORE` marker. Installed
+software stays in place. Run it once per store; a second run does nothing.
+Do not use an older checkout of hermit on a converted store afterwards.
+
+**5. Project directory (optional).** With `PROJECT_DIR=..` the shell and
+agents start in the repository that contains hermit. See
+[Typical: hermit inside a project repository](#typical-hermit-inside-a-project-repository).
+
+**6. Start.** `start` lists leftover copies of `CLAUDE.md`, `AGENTS.md`,
+`.claude/settings.json` and `.codex/config.toml` in `workspace/`. Older
+versions mounted agent context there; the files are no longer used and
+would load as outdated instructions. Delete them with the printed `rm`
+command.
+
+`--setup` and `--auth` are not needed again: agent CLIs stay in the store
+and credentials in `config/`. Run `./run_agent.sh --auth gh` only to use
+the new GitHub CLI support.
+
+What may break:
+
+- Tools compiled into `/envs/local` against Ubuntu 20.04 libraries may fail
+  to load. Reinstall them. Conda envs and pip packages keep working.
+- Each running instance on the host is upgraded separately, from its own
+  checkout.
+
+---
+
 ## Scenarios
 
 ### Typical: hermit inside a project repository
@@ -256,25 +315,6 @@ INSTANCE_NAME=asm STORE_DIR=/mnt/data/hermit-store ./run_agent.sh start
 set in `.env` (including `INPUT_DIRS` and `OUTPUT_DIR`) is the same for every
 instance started from that checkout. For projects with different data,
 separate checkouts (B, C) are simpler.
-
-### Upgrading an existing installation
-
-Installations created before the store layout keep state inside `./envs`.
-`start` refuses to run on them and asks for a one-time conversion. Stop all
-instances that use the store, then run:
-
-```bash
-./run_agent.sh --migrate
-```
-
-This moves `home/` and `screens/` to `./envs-state/${INSTANCE_NAME}/` and
-writes a `STORE` marker. Installed software stays in place. Do not run an
-older checkout of hermit against a converted store; it recreates the old
-layout and the new version then refuses the store again.
-
-Older versions also mounted `CLAUDE.md`, `AGENTS.md`, `.claude/settings.json`
-and `.codex/config.toml` into `workspace/`. These copies are no longer used;
-`start` lists any that remain so you can delete them.
 
 ---
 
@@ -500,9 +540,8 @@ The `biotools` and `pydata` envs are resolved at build time. Their exact
 package versions are in `/opt/envs/*.lock.txt` inside the image and in
 `locks/` in this repository. `/opt/hermit-image.txt` records the build.
 
-**Upgrading from an image older than 5.0** (Ubuntu 20.04 base): conda envs
-and pip packages in the store keep working. Tools compiled into `/envs/local`
-against Ubuntu 20.04 libraries may fail to load and need rebuilding.
+To move an existing checkout to this image, see
+[Upgrading an existing checkout](#upgrading-an-existing-checkout).
 
 Design: `docs/design/base-image.md`.
 
