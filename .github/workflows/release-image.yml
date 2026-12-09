@@ -63,8 +63,9 @@ jobs:
         run: |
           sudo mkdir -p /mnt/build/tmp
           sudo chown -R "$USER" /mnt/build
-          export APPTAINER_TMPDIR=/mnt/build/tmp
-          sudo -E apptainer build \
+          # Plain sudo, not sudo -E: with the runner's HOME, root would
+          # create ~/.apptainer and the later registry login could not read it.
+          sudo APPTAINER_TMPDIR=/mnt/build/tmp apptainer build \
               --build-arg HERMIT_VERSION="$VERSION" \
               /mnt/build/bioinfo-agent.sif bioinfo-agent.def
           sudo chown "$USER" /mnt/build/bioinfo-agent.sif
@@ -116,6 +117,7 @@ jobs:
       - name: Push to GitHub Container Registry (ORAS)
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
+          [[ -d ~/.apptainer ]] && sudo chown -R "$USER" ~/.apptainer
           echo "${{ github.token }}" | apptainer registry login \
               --username "${{ github.actor }}" --password-stdin oras://ghcr.io
           apptainer push /mnt/build/bioinfo-agent.sif "oras://ghcr.io/${owner}/hermit:${VERSION}"
