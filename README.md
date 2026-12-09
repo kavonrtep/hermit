@@ -607,7 +607,7 @@ main tools run, and publishes:
   `biotools.lock.txt`, `pydata.lock.txt` and `hermit-image.txt`.
 * `oras://ghcr.io/kavonrtep/hermit:5.1.0` and `:latest`.
 
-The build takes about an hour. To rebuild an existing tag, run the workflow
+The build takes about 15 minutes. To rebuild an existing tag, run the workflow
 by hand (Actions → Release image → Run workflow) with that tag.
 
 ---

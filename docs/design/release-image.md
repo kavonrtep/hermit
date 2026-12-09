@@ -1,6 +1,6 @@
 # Released images
 
-Status: implemented (not yet run on GitHub)
+Status: implemented
 
 ## Problem
 
@@ -51,8 +51,8 @@ MetaCentrum.
 - GitHub release files must be under 2 GiB. The image is about 1.5 GB.
 - x86_64 only. ARM would need a second job on an ARM runner.
 - A rebuild of an older tag by hand also moves `:latest` to it.
-- A new GHCR package is private. After the first release, set it to public
-  in the package settings on GitHub, so `oras://` pulls work without login.
+- The GHCR package took the public visibility of the repository; anonymous
+  pulls work. Check this if the repository is ever made private.
 
 ## Validation
 
@@ -60,5 +60,10 @@ MetaCentrum.
   `--build-arg HERMIT_VERSION=5.0.0` on Apptainer 1.5.5; label and file
   carried the value.
 - Workflow YAML parses. Not linted with actionlint.
-- `--pull-image` error paths: no release yet, and a tag without files.
-  The download path is tested with the first release.
+- First run of v5.0.0 failed at the registry push: `sudo -E` kept HOME, so
+  root owned `~/.apptainer`. Fixed; the rerun passed all steps in 16 min.
+- `--pull-image v5.0.0` downloaded the release, the checksum matched,
+  `image_version=5.0.0`; pandas and gh work in the image.
+- Anonymous token and manifest requests to `ghcr.io/kavonrtep/hermit`
+  return 200; tags `5.0.0` and `latest` are listed.
+- `--pull-image` error paths: no release, and a tag without files.
